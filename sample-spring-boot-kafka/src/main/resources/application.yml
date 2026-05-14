@@ -1,0 +1,10 @@
+carvetrace:
+  signing:
+    type: software
+    key-path: ${HOME}/carvetrace-sample/keys/producer-key.pem
+  store:
+    mode: embedded
+    embedded-data-dir: ${HOME}/carvetrace-sample/data
+logging:
+  level:
+    io.carvetrace: INFO
