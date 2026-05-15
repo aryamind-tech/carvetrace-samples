@@ -83,11 +83,13 @@ carvetrace verify dispute-hr-2026-001.pdf
 | 12.3 — Accessible to authorities | `carvetrace report` PDF / HTML / MD / JSON |
 | 12.4 — Retention >= 6 months | RocksDB durability + (optional) TSA anchors via the v0.1.1 scheduler |
 
-## v0.1.1 sample-side limitations
+## v0.1.2 sample-side notes
 
-- The `OutboxScheduler`'s default publisher in this sample is a no-op stub (logs to stdout).
-  Production deployments override the `BiConsumer<OutboxEntry, OutboxRepository>` bean to
-  call `EventProducer.send()` against the producer's RocksDB chain.
+- ~~The `OutboxScheduler`'s default publisher is a no-op stub.~~ **RESOLVED in v0.1.2.**
+  When `carvetrace.store.embedded-data-dir` is set (default in `application.yml`), the
+  publisher is a real `RocksDbProducerContext.writeEvent(...)`-backed bean that signs
+  + chains every outbox row into the producer's RocksDB. Falls back to the logging
+  stub when the data-dir property is absent (e.g. unit tests).
 - The payload is JSON. Production would use the `AiInferenceEvent` proto from
   `carvetrace-protocol/src/main/proto/ai_event.proto` for full schema-pinned compliance.
 - PII is NOT pseudonymized in this demo for clarity. Production marks PII fields with
