@@ -1,0 +1,32 @@
+server:
+  port: 8080
+
+carvetrace:
+  signing:
+    type: software
+    key-path: ${HOME}/carvetrace-sample/keys/producer-key.pem
+  store:
+    mode: embedded
+    embedded-data-dir: ${HOME}/carvetrace-sample/ai-data
+  outbox:
+    enabled: true
+    poll-interval-ms: 100
+    batch-size: 50
+    max-retries: 3
+    retry-backoff-ms: 500
+
+spring:
+  datasource:
+    url: jdbc:h2:mem:aiinferencedemo;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    database-platform: org.hibernate.dialect.H2Dialect
+
+logging:
+  level:
+    io.carvetrace: INFO
+    io.carvetrace.samples.aiinference: INFO
