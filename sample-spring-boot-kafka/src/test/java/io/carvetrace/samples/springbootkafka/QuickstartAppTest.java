@@ -18,4 +18,20 @@ class QuickstartAppTest {
     void payment_service_inner_class_exists() {
         assertNotNull(QuickstartApp.PaymentService.class);
     }
+
+    @Test
+    void outbox_payment_service_inner_class_exists() {
+        assertNotNull(QuickstartApp.OutboxPaymentService.class);
+    }
+
+    @Test
+    void outbox_method_carries_carve_outbox_producer_annotation() throws NoSuchMethodException {
+        var method = QuickstartApp.OutboxPaymentService.class
+                .getDeclaredMethod("recordPaymentWithOutbox", String.class, long.class);
+        var ann = method.getAnnotation(
+                io.carvetrace.sdk.pro.spring.outbox.CarveOutboxProducer.class);
+        assertNotNull(ann, "outbox method MUST carry @CarveOutboxProducer");
+        assertEquals("payments", ann.producerId());
+        assertEquals("payment.processed", ann.eventType());
+    }
 }
