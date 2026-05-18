@@ -30,8 +30,7 @@ import org.springframework.test.context.TestPropertySource;
 @SpringBootTest(classes = AiInferenceApp.class,
         properties = {
                 "spring.autoconfigure.exclude="
-                        + "io.carvetrace.sdk.pro.spring.CarveAutoConfiguration,"
-                        + "io.carvetrace.sdk.pro.spring.tsa.CarveTsaAutoConfiguration"
+                        + "io.carvetrace.sdk.pro.spring.CarveAutoConfiguration"
         })
 @TestPropertySource(properties = {
         "carvetrace.outbox.enabled=true",
