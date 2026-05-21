@@ -1,0 +1,114 @@
+# Copyright (c) 2026 Aryamind SARL
+# Licensed under the Apache License, Version 2.0
+"""
+`record_inference` helper — builds an AiInferenceEvent and POSTs it to /ingest.
+
+Preimage note : the proto bytes produced by `.SerializeToString()` are byte-identical
+to what Java's `AiInferenceEvent.toByteArray()` would produce for the same field values
+(protobuf3 canonical wire format). That byte sequence IS the payload the server-side
+engine signs and hashes. Don't decode / re-encode / canonicalise the bytes between here
+and the wire — the SDK passes them straight through `IngestionClient.submit`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from typing import Iterable, Optional
+
+from carvetrace_sdk._generated import ai_event_pb2
+from carvetrace_sdk.client import IngestionClient, IngestionResponse
+from carvetrace_sdk.decision_id import DecisionId, new_decision_id
+from carvetrace_sdk.schema_hashes import AI_INFERENCE
+
+
+def record_inference(
+    client: IngestionClient,
+    *,
+    model_id: str,
+    model_version_hash: bytes,
+    input_hash_hex: str,
+    decision: str,
+    confidence: float,
+    subject_pseudonym: str,
+    decision_id: Optional[DecisionId] = None,
+    reason_codes: Optional[Iterable[str]] = None,
+    context_hash: Optional[bytes] = None,
+    inference_hlc: Optional[int] = None,
+    async_submit: bool = False,
+):
+    """Record a single AI inference into the CarveTrace chain.
+
+    Args :
+      client             : an `IngestionClient` pointed at the running service.
+      model_id           : human-readable model identifier (e.g. `"credit-risk-v3"`).
+      model_version_hash : 32-byte SHA-256 of the model artifact (weights / config). The
+                           SDK does not compute this — the caller hashes once at model
+                           load time. Use :func:`carvetrace_sdk.input_hash.sha256_input`
+                           against the model bytes for v1.
+      input_hash_hex     : SHA-256 (hex digest) of the model input. The proto field is
+                           tagged @PII — see `input_hash.sha256_pseudonym` for inputs from
+                           an enumerable space.
+      decision           : the model's decision string (`"APPROVE"`, `"REJECT"`, …).
+      confidence         : 0.0 → 1.0 confidence score.
+      subject_pseudonym  : pseudonymized subject identifier — already opaque.
+      decision_id        : optional correlation id ; if None, a fresh one is generated and
+                           returned via the `DecisionId` carried in the inference event's
+                           `input_data_reference` (v0.4 soft-correlation contract — see
+                           decision_id.py docstring).
+      reason_codes       : optional list of model reason codes for this decision.
+      context_hash       : optional 32-byte SHA-256 of additional decision context.
+      inference_hlc      : optional caller-supplied HLC ; defaults to wall clock millis.
+      async_submit       : when True, returns a `Future[IngestionResponse]` instead of
+                           blocking. The client's decision path does not wait for the
+                           server's 202.
+
+    Returns :
+      a tuple `(decision_id, response_or_future)`. The `decision_id` is the correlation
+      string the caller should retain to later pair with a `record_oversight` call. The
+      response is an `IngestionResponse` for sync calls, or a `Future` for async.
+    """
+    if len(model_version_hash) != 32:
+        raise ValueError(
+            f"model_version_hash must be 32 bytes (got {len(model_version_hash)}) — "
+            "use sha256_input(model_bytes).encode() or compute manually"
+        )
+    if context_hash is not None and len(context_hash) not in (0, 32):
+        raise ValueError(
+            f"context_hash must be 32 bytes if present (got {len(context_hash)})"
+        )
+    did = decision_id if decision_id is not None else new_decision_id()
+    event = ai_event_pb2.AiInferenceEvent(
+        model_id=model_id,
+        model_version_hash=model_version_hash,
+        # v0.4 soft-correlation : carry the decision_id alongside the input hash so the
+        # downstream oversight event can be paired by a verifier. Format keeps a clean
+        # prefix so verifiers can extract the id reliably.
+        input_data_reference=f"input_hash={input_hash_hex};decision_id={did}",
+        decision=decision,
+        confidence=float(confidence),
+        inference_hlc=int(
+            inference_hlc if inference_hlc is not None else time.time_ns() // 1_000_000
+        ),
+        subject_pseudonym=subject_pseudonym,
+        reason_codes=list(reason_codes) if reason_codes is not None else [],
+        context_hash=context_hash if context_hash is not None else b"",
+    )
+    payload = event.SerializeToString()
+    # Idempotency token : deterministic-per-decision so a redelivery of the same logical
+    # decision is absorbed by the chain dedup. Combining decision_id + payload bytes makes
+    # the token stable across retries of the same submission but distinct across genuinely
+    # new decisions even when other metadata happens to collide.
+    idempotency_token = hashlib.sha256(
+        f"ai.inference:{did}:".encode("utf-8") + payload
+    ).digest()
+    submit_args = dict(
+        payload=payload,
+        event_type="ai.inference",
+        schema_hash=AI_INFERENCE,
+        idempotency_token=idempotency_token,
+        request_id=str(did),
+    )
+    if async_submit:
+        return did, client.submit_async(**submit_args)
+    return did, client.submit(**submit_args)

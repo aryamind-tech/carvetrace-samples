@@ -1,0 +1,23 @@
+[project]
+name = "carvetrace-sdk-python"
+version = "0.4.0"
+description = "Thin Python client for the CarveTrace v0.4 service-mode ingestion endpoint. Builds AI Act audit events (AiInferenceEvent, HumanOversightEvent) and POSTs them to a running carvetrace-service-ingestion instance."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Aryamind SARL" }]
+dependencies = [
+    "protobuf>=4.25,<7",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["carvetrace_sdk*"]
