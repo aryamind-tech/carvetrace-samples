@@ -73,6 +73,15 @@ public class IngestionConfig {
     }
 
     /**
+     * Client-cert subject observability filter for mTLS-protected /ingest requests. No-op when
+     * the request did not present a client cert (e.g. management port, dev-profile plain HTTP).
+     */
+    @Bean
+    public ClientCertObservabilityFilter clientCertObservabilityFilter() {
+        return new ClientCertObservabilityFilter();
+    }
+
+    /**
      * Inbound buffer. Bounded — the operator picked BLOCK or REJECT in
      * {@code carvetrace.ingestion.buffer.full-policy}. WAL-fsynced on enqueue + commit.
      */

@@ -31,7 +31,7 @@ from __future__ import annotations
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple, Union
 
 import requests
 
@@ -71,12 +71,34 @@ class IngestionClient:
         timeout_seconds: float = 10.0,
         session: Optional[requests.Session] = None,
         async_workers: int = 4,
+        client_cert: Optional[Union[str, Tuple[str, str]]] = None,
+        ca_bundle: Optional[Union[str, bool]] = None,
     ):
+        """
+        Args :
+          base_url        : root URL of the carvetrace-service-ingestion deployment, e.g.
+                            `'https://ingest.example.com:8443'` for prod (mTLS) or
+                            `'http://localhost:8080'` for the local dev profile.
+          timeout_seconds : per-request HTTP timeout.
+          session         : optional caller-supplied requests.Session (testing hook).
+          async_workers   : ThreadPoolExecutor size for submit_async.
+          client_cert     : H1 mTLS — path to client cert+key (str for combined PEM, or
+                            tuple `(cert_path, key_path)` for separate files). The SDK presents
+                            this cert during the TLS handshake. Omit for non-mTLS deployments
+                            (dev / behind a proxy that terminates TLS upstream).
+          ca_bundle       : H1 mTLS — path to a CA bundle PEM the SDK uses to verify the
+                            server's cert. `True` (default) uses the system bundle ; `False`
+                            disables verification (NEVER do that in production).
+        """
         if not base_url:
             raise ValueError("base_url is required (e.g. 'http://localhost:8080')")
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout_seconds
         self._session = session or requests.Session()
+        if client_cert is not None:
+            self._session.cert = client_cert
+        if ca_bundle is not None:
+            self._session.verify = ca_bundle
         self._async_workers = async_workers
         self._executor: Optional[ThreadPoolExecutor] = None
 

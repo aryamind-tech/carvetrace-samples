@@ -1,5 +1,22 @@
 server:
-  port: 8080
+  port: 8443
+  # mTLS DEFAULT POSTURE (H1 hardening). The service requires the client to present a
+  # certificate signed by a CA in the configured truststore. Operators provide the four
+  # paths/passwords below at deploy time (via env vars or mounted secrets) :
+  #   SERVER_SSL_KEY_STORE         path to the server's keystore (PKCS12)
+  #   SERVER_SSL_KEY_STORE_PASSWORD
+  #   SERVER_SSL_TRUST_STORE       path to the client-CA truststore (PKCS12)
+  #   SERVER_SSL_TRUST_STORE_PASSWORD
+  # For local dev / unit tests, activate the `dev` profile (SPRING_PROFILES_ACTIVE=dev)
+  # which disables TLS entirely. mTLS is NOT opt-in in prod ; the dev profile is the
+  # explicit escape hatch.
+  ssl:
+    enabled: true
+    client-auth: need
+    key-store-type: PKCS12
+    trust-store-type: PKCS12
+    # key-store / trust-store paths + passwords come from env vars at deploy.
+
 
 # CarveTrace ingestion runtime config — operator-tunable.
 # Every value below is env-overridable via Spring's relaxed binding :
@@ -47,10 +64,17 @@ carvetrace:
         - name: freetsa
           url: https://freetsa.org/tsr
 
-# Spring Boot actuator : expose health + prometheus metrics. Operators reach them at
-#   GET /actuator/health
-#   GET /actuator/prometheus
+# Spring Boot actuator : expose health + prometheus metrics on a SEPARATE management port
+# (plain HTTP). k8s liveness / readiness probes cannot present client certs, so /actuator/*
+# MUST NOT require mTLS. Operators firewall the management port to internal-only access
+# (k8s NetworkPolicy, cluster-internal Service, host firewall rule).
+#   GET http://<host>:8081/actuator/health
+#   GET http://<host>:8081/actuator/prometheus
 management:
+  server:
+    port: 8081
+    ssl:
+      enabled: false
   endpoints:
     web:
       exposure:

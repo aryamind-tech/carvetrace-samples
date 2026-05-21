@@ -1,0 +1,16 @@
+# Local dev / unit test profile. Activate with SPRING_PROFILES_ACTIVE=dev.
+#
+# DEV ESCAPE HATCH ONLY. mTLS is the prod default ; this profile disables TLS entirely
+# so developers can curl /ingest without provisioning client certs. Never activate this
+# profile in production.
+
+server:
+  port: 8080
+  ssl:
+    enabled: false
+
+management:
+  server:
+    port: 8081
+    ssl:
+      enabled: false
