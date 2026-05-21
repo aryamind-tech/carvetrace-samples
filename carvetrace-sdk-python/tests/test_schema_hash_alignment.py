@@ -19,16 +19,23 @@ import hashlib
 from google.protobuf import descriptor_pb2
 
 from carvetrace_sdk import schema_hashes
-from carvetrace_sdk._generated import ai_event_pb2
+from carvetrace_sdk._generated import ai_event_pb2, lifecycle_event_pb2
 
 
 # These bytes were captured 2026-05-21 from a JVM running the same carvetrace-protocol
 # 0.3.0-SNAPSHOT the SDK targets. They are the source of truth for the alignment contract.
+# EXTERNAL_TIME_ANCHOR re-extracted post-SERVICE_MODE TSA-hardening O1 to confirm the
+# TsaAnchor proto edit (qualification_oid added to carve_report.proto only) did NOT
+# touch the chain-event schema_hashes — Path A confirmation, Python-side belt-and-
+# suspenders for the Java-side LifecycleSchemaHashStabilityTest.
 EXPECTED_AI_INFERENCE_HEX = (
     "00902b99c6634bf573d1971923443d4699409b0e651f68459dd9eb974f09d494"
 )
 EXPECTED_HUMAN_OVERSIGHT_HEX = (
     "c1b7abe5c79bd169d8ac747234d0b8dafc9bce9e266a89fd733b9f2d0914c531"
+)
+EXPECTED_EXTERNAL_TIME_ANCHOR_HEX = (
+    "12f5a2be65726c0bab19019738c991757517ee01eb24b74dcd6f716101c9a6b0"
 )
 
 
@@ -54,6 +61,21 @@ def test_human_oversight_schema_hash_matches_java() -> None:
     )
 
 
+def test_external_time_anchor_schema_hash_matches_java() -> None:
+    """O1 Path-A confirmation : adding qualification_oid to TsaAnchor (carve_report.proto)
+    did NOT change ExternalTimeAnchor's descriptor — this hash MUST remain stable so
+    existing TSA-anchored chain events can still be decoded by the verifier."""
+    assert (
+        _descriptor_sha256(lifecycle_event_pb2.ExternalTimeAnchor)
+        == EXPECTED_EXTERNAL_TIME_ANCHOR_HEX
+    ), (
+        "ExternalTimeAnchor descriptor drifted — SERVICE_MODE O1 work order EXPLICITLY"
+        " forbade adding qualification fields to this chain-event message (Path A). If"
+        " this fails, qualification was added to lifecycle_event.proto by mistake;"
+        " revert and put it on TsaAnchor (carve_report.proto) instead."
+    )
+
+
 def test_module_constants_match_expected_hex() -> None:
     """Belt-and-suspenders : the constants exposed by `carvetrace_sdk.schema_hashes` are
     self-checked at import (schema_hashes._verify). This test re-checks against the
@@ -61,5 +83,7 @@ def test_module_constants_match_expected_hex() -> None:
     (e.g. someone removes _verify) still flags drift."""
     assert schema_hashes.AI_INFERENCE.hex() == EXPECTED_AI_INFERENCE_HEX
     assert schema_hashes.HUMAN_OVERSIGHT.hex() == EXPECTED_HUMAN_OVERSIGHT_HEX
+    assert schema_hashes.EXTERNAL_TIME_ANCHOR.hex() == EXPECTED_EXTERNAL_TIME_ANCHOR_HEX
     assert len(schema_hashes.AI_INFERENCE) == 32
     assert len(schema_hashes.HUMAN_OVERSIGHT) == 32
+    assert len(schema_hashes.EXTERNAL_TIME_ANCHOR) == 32

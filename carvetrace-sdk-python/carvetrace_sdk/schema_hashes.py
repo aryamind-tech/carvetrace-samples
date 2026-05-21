@@ -19,17 +19,23 @@ from typing import Final
 
 from google.protobuf import descriptor_pb2
 
-from carvetrace_sdk._generated import ai_event_pb2
+from carvetrace_sdk._generated import ai_event_pb2, lifecycle_event_pb2
 
 # Java-side canonical hashes captured 2026-05-21 from
 # `com.carvetrace.protocol.lifecycle.LifecycleSchemaHashes` against
 # carvetrace-protocol 0.3.0-SNAPSHOT. Update only if the corresponding
-# .proto message changes.
+# .proto message changes. EXTERNAL_TIME_ANCHOR pinned post-SERVICE_MODE
+# TSA-hardening O1 to confirm the proto change to TsaAnchor (in
+# carve_report.proto) did NOT touch the chain-event schema_hashes —
+# this is the Path A correctness proof.
 _EXPECTED_AI_INFERENCE_HEX: Final[str] = (
     "00902b99c6634bf573d1971923443d4699409b0e651f68459dd9eb974f09d494"
 )
 _EXPECTED_HUMAN_OVERSIGHT_HEX: Final[str] = (
     "c1b7abe5c79bd169d8ac747234d0b8dafc9bce9e266a89fd733b9f2d0914c531"
+)
+_EXPECTED_EXTERNAL_TIME_ANCHOR_HEX: Final[str] = (
+    "12f5a2be65726c0bab19019738c991757517ee01eb24b74dcd6f716101c9a6b0"
 )
 
 
@@ -66,4 +72,15 @@ HUMAN_OVERSIGHT: Final[bytes] = _verify(
     "HUMAN_OVERSIGHT",
     _EXPECTED_HUMAN_OVERSIGHT_HEX,
     _compute_hash(ai_event_pb2.HumanOversightEvent),
+)
+
+#: 32-byte SHA-256 schema hash for ExternalTimeAnchor (D50.1 TSA-anchor lifecycle
+#: event). Pinned to confirm SERVICE_MODE TSA-hardening O1 did NOT add any field to
+#: this chain-event message — the qualification_oid was added to the report-side
+#: TsaAnchor only (carve_report.proto), preserving this hash and the decode-ability
+#: of all existing TSA-anchored chain events.
+EXTERNAL_TIME_ANCHOR: Final[bytes] = _verify(
+    "EXTERNAL_TIME_ANCHOR",
+    _EXPECTED_EXTERNAL_TIME_ANCHOR_HEX,
+    _compute_hash(lifecycle_event_pb2.ExternalTimeAnchor),
 )
