@@ -35,10 +35,14 @@ import org.springframework.test.context.TestPropertySource;
 @TestPropertySource(properties = {
         "carvetrace.outbox.enabled=true",
         "carvetrace.outbox.poll-interval-ms=100",
-        // v0.4 starter added CarveOutboxIntegrityAutoConfiguration which by default requires
-        // a CARVETRACE_OUTBOX_HMAC env var. This test does not exercise integrity ; disabling
-        // here is the starter's own documented test-mode recommendation. FIXTURE-ONLY change,
-        // not a correctness fix — revert if the test should instead supply the env var.
+        // Outbox integrity is orthogonal to what this test covers — E2EInferenceTest pins the
+        // inference / oversight flow through the outbox, not the integrity audit layer.
+        // OutboxIntegrityAutoConfiguration requires CARVETRACE_OUTBOX_HMAC by default and
+        // has its own dedicated suite in carvetrace-sdk-spring-boot-starter
+        // (OutboxIntegrityCalculatorTest, OutboxIntegrityIntegrationTest,
+        // OutboxIntegrityControllerTest, OutboxIntegrityQueryServiceTest — 14 tests total)
+        // exercising the real HMAC + integrity controller paths. Disabling here keeps the
+        // E2E scope clean ; integrity coverage lives in the starter where it belongs.
         "carvetrace.outbox.integrity.enabled=false",
         "spring.datasource.url=jdbc:h2:mem:aiet;DB_CLOSE_DELAY=-1",
         "spring.jpa.hibernate.ddl-auto=create-drop"
