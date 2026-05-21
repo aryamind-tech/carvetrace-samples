@@ -6,7 +6,7 @@ package io.carvetrace.samples.aiinference.service;
 
 import io.carvetrace.samples.aiinference.model.InferenceRequest;
 import io.carvetrace.samples.aiinference.model.InferenceResponse;
-import io.carvetrace.sdk.pro.spring.outbox.CarveOutboxProducer;
+import com.carvetrace.sdk.pro.spring.outbox.CarveOutboxProducer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;

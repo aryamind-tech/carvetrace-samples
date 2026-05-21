@@ -29,18 +29,19 @@
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.carvetrace</groupId>
+            <groupId>com.carvetrace</groupId>
             <artifactId>carvetrace-sdk-spring-boot-starter</artifactId>
-            <version>0.1.0-SNAPSHOT</version>
+            <version>0.3.0-SNAPSHOT</version>
         </dependency>
 
-        <!-- v0.1.2 — real outbox publisher uses RocksDbProducerContext +
-             BouncyCastle EC point math to derive the public key from a
-             PEM-loaded private key. -->
+        <!-- v0.4 service-mode prereq : pinned to com.carvetrace:0.3.0-SNAPSHOT so the sample
+             picks up the dedup gate (Phase 0) and the InboundBuffer infra (Phase 3). Prior
+             coordinates io.carvetrace + ma.aryamind.carvetrace are stale from rebrand passes
+             that did not touch this pom — see SHIP_REBRAND.md. -->
         <dependency>
-            <groupId>ma.aryamind.carvetrace</groupId>
+            <groupId>com.carvetrace</groupId>
             <artifactId>carvetrace-sdk-adapter-rocksdb</artifactId>
-            <version>0.1.0-SNAPSHOT</version>
+            <version>0.3.0-SNAPSHOT</version>
         </dependency>
         <dependency>
             <groupId>org.bouncycastle</groupId>

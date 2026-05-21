@@ -5,7 +5,7 @@
 package io.carvetrace.samples.aiinference.service;
 
 import io.carvetrace.samples.aiinference.model.OversightRequest;
-import io.carvetrace.sdk.pro.spring.outbox.CarveOutboxProducer;
+import com.carvetrace.sdk.pro.spring.outbox.CarveOutboxProducer;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 

@@ -11,8 +11,8 @@ import io.carvetrace.samples.aiinference.model.InferenceResponse;
 import io.carvetrace.samples.aiinference.model.OversightRequest;
 import io.carvetrace.samples.aiinference.service.InferenceService;
 import io.carvetrace.samples.aiinference.service.OversightService;
-import io.carvetrace.sdk.pro.spring.outbox.OutboxEntry;
-import io.carvetrace.sdk.pro.spring.outbox.OutboxRepository;
+import com.carvetrace.sdk.pro.spring.outbox.OutboxEntry;
+import com.carvetrace.sdk.pro.spring.outbox.OutboxRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -30,11 +30,16 @@ import org.springframework.test.context.TestPropertySource;
 @SpringBootTest(classes = AiInferenceApp.class,
         properties = {
                 "spring.autoconfigure.exclude="
-                        + "io.carvetrace.sdk.pro.spring.CarveAutoConfiguration"
+                        + "com.carvetrace.sdk.pro.spring.CarveAutoConfiguration"
         })
 @TestPropertySource(properties = {
         "carvetrace.outbox.enabled=true",
         "carvetrace.outbox.poll-interval-ms=100",
+        // v0.4 starter added CarveOutboxIntegrityAutoConfiguration which by default requires
+        // a CARVETRACE_OUTBOX_HMAC env var. This test does not exercise integrity ; disabling
+        // here is the starter's own documented test-mode recommendation. FIXTURE-ONLY change,
+        // not a correctness fix — revert if the test should instead supply the env var.
+        "carvetrace.outbox.integrity.enabled=false",
         "spring.datasource.url=jdbc:h2:mem:aiet;DB_CLOSE_DELAY=-1",
         "spring.jpa.hibernate.ddl-auto=create-drop"
 })

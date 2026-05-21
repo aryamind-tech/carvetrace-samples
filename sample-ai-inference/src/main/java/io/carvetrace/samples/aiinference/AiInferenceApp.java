@@ -4,10 +4,10 @@
  */
 package io.carvetrace.samples.aiinference;
 
-import io.carvetrace.sdk.adapter.rocksdb.RocksDbProducerContext;
-import io.carvetrace.sdk.chain.ProducerContext;
-import io.carvetrace.sdk.pro.spring.outbox.OutboxEntry;
-import io.carvetrace.sdk.pro.spring.outbox.OutboxRepository;
+import com.carvetrace.sdk.adapter.rocksdb.RocksDbProducerContext;
+import com.carvetrace.sdk.chain.ProducerContext;
+import com.carvetrace.sdk.pro.spring.outbox.OutboxEntry;
+import com.carvetrace.sdk.pro.spring.outbox.OutboxRepository;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
