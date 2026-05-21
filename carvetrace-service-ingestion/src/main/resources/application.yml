@@ -1,0 +1,60 @@
+server:
+  port: 8080
+
+# CarveTrace ingestion runtime config — operator-tunable.
+# Every value below is env-overridable via Spring's relaxed binding :
+#   CARVETRACE_INGESTION_PRODUCER_ID=payments  (etc.)
+carvetrace:
+  ingestion:
+    # Producer identity for the chain.
+    producer-id: default-producer
+    shard-id: 0
+    # Where the chain (heads + events + envelopes RocksDB) lives.
+    data-dir: ${HOME}/carvetrace-service/chain
+    # Signing key. Auto-generated on first run if absent (demo convenience) ; production
+    # pre-provisions this file with operator-controlled permissions.
+    key-path: ${HOME}/carvetrace-service/keys/producer-key.pem
+    # Inbound buffer (Phase 3).
+    buffer:
+      dir: ${HOME}/carvetrace-service/buffer
+      capacity: 10000
+      # Operator choice : BLOCK or REJECT. NO silent default — this MUST be set.
+      # BLOCK : enqueue blocks when full. Use when the upstream caller can absorb the wait.
+      # REJECT : enqueue throws ; controller returns 503. Use when the caller (e.g. REST client)
+      #          must retry rather than block.
+      full-policy: REJECT
+
+  # TSA cadence auto-anchor (Phase 5). The scheduler is enabled by default for service mode ;
+  # set carvetrace.timestamping.tsa.enabled=false to disable.
+  timestamping:
+    tsa:
+      enabled: true
+      cadence: HOURLY
+      timeout: 30s
+      anchors-dir: ${HOME}/carvetrace-service/tsa-anchors
+      providers:
+        # MVP : free RFC 3161 TSA. Production deployments should configure one or more
+        # eIDAS-qualified providers and remove the free endpoint (commercial decision).
+        - name: freetsa
+          url: https://freetsa.org/tsr
+
+# Spring Boot actuator : expose health + prometheus metrics. Operators reach them at
+#   GET /actuator/health
+#   GET /actuator/prometheus
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus,info,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+  metrics:
+    distribution:
+      percentiles-histogram:
+        carvetrace.writeEvent.duration.seconds: true
+
+logging:
+  level:
+    com.carvetrace: INFO
+    com.carvetrace.service.ingestion: INFO
