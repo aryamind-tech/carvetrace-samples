@@ -24,7 +24,7 @@ by :
 If you regenerate the protos, RE-RUN the alignment test before publishing.
 """
 
-from carvetrace_sdk.client import IngestionClient
+from carvetrace_sdk.client import IngestionClient, IngestionResponse, IngestionSyncResponse
 from carvetrace_sdk.decision_id import DecisionId, new_decision_id
 from carvetrace_sdk.inference import record_inference
 from carvetrace_sdk.input_hash import sha256_input, sha256_pseudonym
@@ -33,6 +33,8 @@ from carvetrace_sdk.schema_hashes import AI_INFERENCE, HUMAN_OVERSIGHT
 
 __all__ = [
     "IngestionClient",
+    "IngestionResponse",
+    "IngestionSyncResponse",
     "DecisionId",
     "new_decision_id",
     "record_inference",

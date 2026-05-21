@@ -36,6 +36,7 @@ def record_inference(
     context_hash: Optional[bytes] = None,
     inference_hlc: Optional[int] = None,
     async_submit: bool = False,
+    sync: bool = False,
 ):
     """Record a single AI inference into the CarveTrace chain.
 
@@ -62,12 +63,24 @@ def record_inference(
       async_submit       : when True, returns a `Future[IngestionResponse]` instead of
                            blocking. The client's decision path does not wait for the
                            server's 202.
+      sync               : H2 — when True, POSTs to `/ingest-sync` instead of `/ingest`.
+                           The service writes the event SYNCHRONOUSLY under the writer
+                           lock and returns the chain event hash inline. Use this when
+                           the caller needs the hash to populate a downstream
+                           `HumanOversightEvent.inference_event_hash` (cryptographic
+                           correlation per AI Act Article 14). Same dedup gate as the
+                           async path — both ultimately call writeEvent which contains
+                           the gate. Mutually exclusive with `async_submit=True`.
 
     Returns :
-      a tuple `(decision_id, response_or_future)`. The `decision_id` is the correlation
-      string the caller should retain to later pair with a `record_oversight` call. The
-      response is an `IngestionResponse` for sync calls, or a `Future` for async.
+      a tuple `(decision_id, result)`. `result` is :
+        - `IngestionSyncResponse` when sync=True (carries `event_hash_bytes` you pass
+          to `record_oversight`).
+        - `IngestionResponse` when async_submit=False (default async path, no hash).
+        - `Future[IngestionResponse]` when async_submit=True (fire-and-forget).
     """
+    if sync and async_submit:
+        raise ValueError("`sync` and `async_submit` are mutually exclusive")
     if len(model_version_hash) != 32:
         raise ValueError(
             f"model_version_hash must be 32 bytes (got {len(model_version_hash)}) — "
@@ -102,6 +115,15 @@ def record_inference(
     idempotency_token = hashlib.sha256(
         f"ai.inference:{did}:".encode("utf-8") + payload
     ).digest()
+    if sync:
+        # H2 sync path : no request_id (the sync endpoint doesn't use it). Goes through
+        # the same dedup gate as async — the server calls the same writeEvent method.
+        return did, client.submit_sync(
+            payload=payload,
+            event_type="ai.inference",
+            schema_hash=AI_INFERENCE,
+            idempotency_token=idempotency_token,
+        )
     submit_args = dict(
         payload=payload,
         event_type="ai.inference",

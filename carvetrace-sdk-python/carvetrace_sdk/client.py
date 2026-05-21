@@ -57,6 +57,36 @@ class IngestionResponse:
         return self.status == "BUFFER_FULL"
 
 
+@dataclass(frozen=True)
+class IngestionSyncResponse:
+    """Parsed `/ingest-sync` response (H2). `event_hash_hex` is the 64-char hex
+    encoding of the chain event hash for WRITTEN responses, OR the original event's
+    hash for DEDUPLICATED responses. None on error responses."""
+
+    status: str
+    http_code: int
+    event_hash_hex: Optional[str] = None
+    idempotency_token: Optional[str] = None
+    message: Optional[str] = None
+
+    @property
+    def written(self) -> bool:
+        return self.status == "WRITTEN"
+
+    @property
+    def deduplicated(self) -> bool:
+        return self.status == "DEDUPLICATED"
+
+    @property
+    def event_hash_bytes(self) -> Optional[bytes]:
+        """Decoded 32-byte chain event hash, or None on error responses."""
+        if self.event_hash_hex is None:
+            return None
+        from binascii import unhexlify
+
+        return unhexlify(self.event_hash_hex)
+
+
 class IngestionClient:
     """Thin REST client for a single `carvetrace-service-ingestion` instance.
 
@@ -192,6 +222,64 @@ class IngestionClient:
             schema_hash=schema_hash,
             idempotency_token=idempotency_token,
             request_id=request_id,
+        )
+
+    def submit_sync(
+        self,
+        *,
+        payload: bytes,
+        event_type: str,
+        schema_hash: bytes,
+        idempotency_token: bytes,
+    ) -> IngestionSyncResponse:
+        """H2 synchronous ingestion. POSTs to `/ingest-sync` and returns the chain
+        event hash inline. Use when the caller needs the hash immediately to populate
+        a downstream `HumanOversightEvent.inference_event_hash` for cryptographic
+        correlation (AI Act Article 14).
+
+        The sync path goes through the SAME dedup gate as the async path (both
+        ultimately call `RocksDbProducerContext.writeEvent` which contains the
+        dedup-index lookup). A redelivery of the same token — whether via the sync
+        or async surface, in either order — is absorbed by the gate. Pinned by the
+        service-side `dedup_gate_fires_when_async_already_wrote` integration test.
+
+        Returns :
+          IngestionSyncResponse with `event_hash_hex` populated for WRITTEN and
+          DEDUPLICATED outcomes ; None for validation-error responses.
+        """
+        if len(schema_hash) != 32:
+            raise ValueError(
+                f"schema_hash must be 32 bytes (got {len(schema_hash)}) — "
+                "use carvetrace_sdk.schema_hashes constants"
+            )
+        if len(idempotency_token) == 0:
+            raise ValueError(
+                "idempotency_token MUST be non-empty per ingestion-semantics.md"
+            )
+        headers = {
+            "Content-Type": "application/x-protobuf",
+            "X-CarveTrace-Event-Type": event_type,
+            "X-CarveTrace-Schema-Hash": schema_hash.hex(),
+            "X-CarveTrace-Idempotency-Token": idempotency_token.hex(),
+        }
+        url = f"{self._base_url}/ingest-sync"
+        try:
+            resp = self._session.post(
+                url, data=payload, headers=headers, timeout=self._timeout
+            )
+        except requests.RequestException as e:
+            LOG.warning("ingest-sync POST failed at network layer : %s", e)
+            raise
+        try:
+            body = resp.json()
+        except ValueError:
+            body = {"status": "UNKNOWN", "message": resp.text[:200]}
+        return IngestionSyncResponse(
+            status=body.get("status", "UNKNOWN"),
+            http_code=resp.status_code,
+            event_hash_hex=body.get("eventHash"),
+            idempotency_token=body.get("idempotencyToken"),
+            message=body.get("message"),
         )
 
     def close(self) -> None:
