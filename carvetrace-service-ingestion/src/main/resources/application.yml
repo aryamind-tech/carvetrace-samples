@@ -23,6 +23,15 @@ carvetrace:
       # REJECT : enqueue throws ; controller returns 503. Use when the caller (e.g. REST client)
       #          must retry rather than block.
       full-policy: REJECT
+    # Dedup-index garbage collection (TD-016 closure / H3 hardening). The retention window
+    # only needs to cover the realistic upstream replay horizon (broker restart, endpoint
+    # retry) — 7 days is comfortably generous. Conservative on the boundary : an entry is
+    # deleted only if its HLC is STRICTLY older than (now - retention). Legacy 32-byte
+    # entries (pre-hardening) are NEVER auto-collected.
+    dedup:
+      gc-enabled: true
+      retention: P7D       # 7 days
+      gc-interval: PT1H    # hourly
 
   # TSA cadence auto-anchor (Phase 5). The scheduler is enabled by default for service mode ;
   # set carvetrace.timestamping.tsa.enabled=false to disable.

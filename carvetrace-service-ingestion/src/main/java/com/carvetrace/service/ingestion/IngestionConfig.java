@@ -52,12 +52,24 @@ public class IngestionConfig {
     /**
      * Chain producer. Single-writer per (producerId, shardId) — the drain thread is its only
      * caller. Closed by Spring on context shutdown (AutoCloseable).
+     *
+     * <p>Returns the concrete {@link RocksDbProducerContext} (not the {@link ProducerContext}
+     * interface) so {@link DedupGcRunner} can call {@code pruneIdemIndex} — the prune method
+     * is RocksDB-specific and lives on the concrete class. Other downstream beans depending
+     * on the interface still see it correctly via Spring's polymorphic dispatch.
      */
     @Bean(destroyMethod = "close")
-    public ProducerContext producerContext(IngestionProperties props, KeyPair keyPair)
+    public RocksDbProducerContext producerContext(IngestionProperties props, KeyPair keyPair)
             throws IOException {
         return new RocksDbProducerContext(
                 props.producerId(), props.shardId(), props.dataDir(), keyPair);
+    }
+
+    /** Dedup-index GC runner — periodic prune per the operator's retention window. */
+    @Bean
+    public DedupGcRunner dedupGcRunner(
+            RocksDbProducerContext context, IngestionProperties props) {
+        return new DedupGcRunner(context, props);
     }
 
     /**
