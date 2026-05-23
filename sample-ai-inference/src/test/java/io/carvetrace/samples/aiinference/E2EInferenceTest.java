@@ -76,6 +76,6 @@ class E2EInferenceTest {
         assertThat(pub).isGreaterThanOrEqualTo(2);
         assertThat(repo.findAll())
                 .extracting(OutboxEntry::getEventType)
-                .contains("ai.inference", "human.oversight");
+                .contains("ai.inference", "ai.oversight");
     }
 }

@@ -8,7 +8,7 @@ Wraps the wire contract documented in
 
   POST /ingest
     Content-Type: application/x-protobuf
-    X-CarveTrace-Event-Type: ai.inference | human.oversight | ...
+    X-CarveTrace-Event-Type: ai.inference | ai.oversight | ...
     X-CarveTrace-Schema-Hash: <64-char hex>
     X-CarveTrace-Idempotency-Token: <hex, non-empty>
     X-CarveTrace-Request-Id: <client-id>      (optional)
@@ -145,7 +145,7 @@ class IngestionClient:
 
         Args :
           payload          : raw proto bytes — what the engine signs. Pass through unchanged.
-          event_type       : domain label (`ai.inference`, `human.oversight`, ...).
+          event_type       : domain label (`ai.inference`, `ai.oversight`, ...).
           schema_hash      : 32-byte SHA-256 of the proto descriptor — use the constants
                              from `carvetrace_sdk.schema_hashes`.
           idempotency_token: non-empty bytes — deterministic per source message so a

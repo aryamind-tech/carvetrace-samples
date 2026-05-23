@@ -160,7 +160,7 @@ def test_record_oversight_carries_decision_id_in_rationale() -> None:
     )
     assert resp.buffered is True
     call = client.calls[0]
-    assert call["event_type"] == "human.oversight"
+    assert call["event_type"] == "ai.oversight"
     assert call["schema_hash"] == HUMAN_OVERSIGHT
     parsed = ai_event_pb2.HumanOversightEvent()
     parsed.ParseFromString(call["payload"])

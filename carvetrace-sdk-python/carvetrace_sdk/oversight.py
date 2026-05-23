@@ -103,11 +103,11 @@ def record_oversight(
     )
     payload = event.SerializeToString()
     idempotency_token = hashlib.sha256(
-        f"human.oversight:{decision_id}:".encode("utf-8") + payload
+        f"ai.oversight:{decision_id}:".encode("utf-8") + payload
     ).digest()
     submit_args = dict(
         payload=payload,
-        event_type="human.oversight",
+        event_type="ai.oversight",
         schema_hash=HUMAN_OVERSIGHT,
         idempotency_token=idempotency_token,
         request_id=str(decision_id),

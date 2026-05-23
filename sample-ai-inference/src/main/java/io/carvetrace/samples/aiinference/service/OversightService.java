@@ -18,7 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class OversightService {
 
-    @CarveOutboxProducer(producerId = "ai-inference", eventType = "human.oversight")
+    @CarveOutboxProducer(producerId = "ai-inference", eventType = "ai.oversight")
     @Transactional
     public byte[] recordOversight(OversightRequest req) {
         String body = "{"
