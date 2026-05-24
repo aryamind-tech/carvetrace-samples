@@ -4,10 +4,17 @@
  */
 package io.carvetrace.samples.aiinference;
 
+import com.carvetrace.protocol.content.ContentRef;
+import com.carvetrace.protocol.event.CarveEvent;
+import com.carvetrace.protocol.event.EventHash;
+import com.carvetrace.protocol.producer.WriteResult;
 import com.carvetrace.sdk.adapter.rocksdb.RocksDbProducerContext;
 import com.carvetrace.sdk.chain.ProducerContext;
+import com.carvetrace.sdk.pro.producer.EventProducer;
 import com.carvetrace.sdk.pro.spring.outbox.OutboxEntry;
 import com.carvetrace.sdk.pro.spring.outbox.OutboxRepository;
+import java.util.Collections;
+import java.util.Iterator;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -68,44 +75,50 @@ public class AiInferenceApp {
      * exclude the SDK runtime auto-config) green while production runs get the real chain
      * write.
      */
+    /**
+     * Production {@link ProducerContext} bean — opens the embedded RocksDB store and loads
+     * (or creates) the operator signing key. Exposed as a bean so both the outbox publisher
+     * AND the {@link EventProducer} can be wired with the same context. Activated only when
+     * {@code carvetrace.store.embedded-data-dir} is set ; the prepare-only stub wins
+     * otherwise.
+     */
+    @Bean
+    @ConditionalOnProperty(name = "carvetrace.store.embedded-data-dir")
+    public ProducerContext rocksDbProducerContext(
+            @Value("${carvetrace.store.embedded-data-dir}") Path dataDir,
+            @Value("${carvetrace.signing.key-path}") Path keyPath) throws Exception {
+        KeyPair kp = loadOrCreateKeyPair(keyPath);
+        // RocksDbProducerContext is single-writer per (producerId, shardId). Spring closes it
+        // on context shutdown via AutoCloseable detection.
+        LOG.info("[ai-inference] RocksDbProducerContext opened (dataDir=" + dataDir + ")");
+        return new RocksDbProducerContext(DEFAULT_PRODUCER_ID, DEFAULT_SHARD_ID, dataDir, kp);
+    }
+
     @Bean
     @ConditionalOnProperty(name = "carvetrace.store.embedded-data-dir")
     public BiConsumer<OutboxEntry, OutboxRepository> carveOutboxProducerPublisher(
-            @Value("${carvetrace.store.embedded-data-dir}") Path dataDir,
-            @Value("${carvetrace.signing.key-path}") Path keyPath) {
-        try {
-            KeyPair kp = loadOrCreateKeyPair(keyPath);
-            // RocksDbProducerContext is single-writer per (producerId, shardId). We hold one
-            // for the lifetime of the bean ; spring closes it on context shutdown via
-            // AutoCloseable detection.
-            ProducerContext ctx = new RocksDbProducerContext(
-                    DEFAULT_PRODUCER_ID, DEFAULT_SHARD_ID, dataDir, kp);
-            LOG.info("[ai-inference outbox] real ProducerContext-backed publisher wired"
-                    + " (dataDir=" + dataDir + ")");
-            return (entry, repo) -> {
-                try {
-                    // Direct ProducerContext.writeEvent — bypasses sdk-pro EventProducer's
-                    // CausalContext path so we don't need preview-features-enabled JVM.
-                    String eventType = entry.getEventType() == null ? "" : entry.getEventType();
-                    ctx.writeEvent(
-                            entry.getPayload(),
-                            eventType,
-                            new byte[32],
-                            List.of(),
-                            null);
-                } catch (Exception e) {
-                    LOG.log(Level.WARNING,
-                            "[ai-inference outbox] chain write failed for entry "
-                                    + entry.getId() + ": " + e.getMessage());
-                    throw new RuntimeException(e);
-                }
-            };
-        } catch (Exception e) {
-            LOG.log(Level.WARNING,
-                    "[ai-inference outbox] failed to wire EventProducer publisher; falling back"
-                            + " to stub: " + e.getMessage());
-            return stubPublisher();
-        }
+            ProducerContext ctx) {
+        LOG.info("[ai-inference outbox] real ProducerContext-backed publisher wired");
+        return (entry, repo) -> {
+            try {
+                // Direct ProducerContext.writeEvent — bypasses sdk-pro EventProducer's
+                // CausalContext path so we don't need preview-features-enabled JVM. The
+                // PII posture has already been applied at the service step via
+                // EventProducer.prepareProtoBytes, so the bytes here are already safe.
+                String eventType = entry.getEventType() == null ? "" : entry.getEventType();
+                ctx.writeEvent(
+                        entry.getPayload(),
+                        eventType,
+                        new byte[32],
+                        List.of(),
+                        null);
+            } catch (Exception e) {
+                LOG.log(Level.WARNING,
+                        "[ai-inference outbox] chain write failed for entry "
+                                + entry.getId() + ": " + e.getMessage());
+                throw new RuntimeException(e);
+            }
+        };
     }
 
     /**
@@ -117,6 +130,107 @@ public class AiInferenceApp {
     public BiConsumer<OutboxEntry, OutboxRepository> stubOutboxPublisher() {
         LOG.info("[ai-inference outbox] stub publisher wired (no chain write)");
         return stubPublisher();
+    }
+
+    /**
+     * EventProducer bean — injected into {@link
+     * io.carvetrace.samples.aiinference.service.InferenceService} and {@link
+     * io.carvetrace.samples.aiinference.service.OversightService} so they can call {@code
+     * producer.prepareProtoBytes(...)} before returning bytes to the {@code @CarveOutboxProducer}
+     * aspect. The B-fail-loud PII guardrail runs here ; without an explicit posture this
+     * sample would refuse to serialise any {@code AiInferenceEvent} or {@code
+     * HumanOversightEvent} (both carry PII-marked fields).
+     *
+     * <p>Posture choice : {@code acknowledgePiiSelfManaged()} — the demo caller controls the
+     * {@code caseId} (used as {@code subject_pseudonym}) and is responsible for supplying an
+     * opaque value upstream. The resume text is hashed in {@code InferenceService} before
+     * entering the proto, so {@code input_data_reference} carries only a digest. Swap this
+     * for {@code .pseudonymizer(myPseudonymizer)} if you want the SDK to pseudonymize the
+     * PII-marked fields automatically.
+     *
+     * <p>{@link ConditionalOnMissingBean} lets tests inject a different posture (e.g. a
+     * {@code Pseudonymizer}-backed EventProducer) without touching the production wiring.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public EventProducer aiInferenceEventProducer(ProducerContext producerContext) {
+        LOG.info("[ai-inference] EventProducer wired with acknowledgePiiSelfManaged() posture");
+        return EventProducer.wrap(producerContext).acknowledgePiiSelfManaged();
+    }
+
+    /**
+     * Test fallback : exposes a stub {@link ProducerContext} so the {@link EventProducer}
+     * bean above can still be constructed when the real RocksDB-backed context is not wired
+     * (e.g. unit tests that exclude {@code carvetrace.store.embedded-data-dir}). The producer
+     * built on top of this context is used ONLY by the services'
+     * {@code producer.prepareProtoBytes(...)} call, which never invokes any of the
+     * write methods below — so they throw if reached, surfacing a wiring mistake loudly.
+     */
+    @Bean
+    @ConditionalOnMissingBean(ProducerContext.class)
+    public ProducerContext prepareOnlyProducerContext() {
+        LOG.info("[ai-inference] prepare-only ProducerContext stub wired (no chain write)");
+        return new ProducerContext() {
+            @Override
+            public String producerId() {
+                return "ai-inference-prepare-only";
+            }
+
+            @Override
+            public int shardId() {
+                return 0;
+            }
+
+            @Override
+            public EventHash currentHead() {
+                return EventHash.GENESIS;
+            }
+
+            @Override
+            public byte[] producerKeyFingerprint() {
+                return new byte[32];
+            }
+
+            @Override
+            public java.security.KeyPair keyPair() {
+                throw new UnsupportedOperationException(
+                        "prepare-only ProducerContext : no signing key, prepareProtoBytes only");
+            }
+
+            @Override
+            public WriteResult writeEvent(
+                    byte[] payload, byte[] schemaHash, java.util.List<EventHash> intendedAfter) {
+                throw new UnsupportedOperationException(
+                        "prepare-only ProducerContext : services should call"
+                                + " producer.prepareProtoBytes(...) only ; chain writes happen via"
+                                + " the outbox publisher path");
+            }
+
+            @Override
+            public WriteResult writeEvent(
+                    byte[] payload,
+                    String eventType,
+                    byte[] schemaHash,
+                    java.util.List<EventHash> intendedAfter) {
+                throw new UnsupportedOperationException(
+                        "prepare-only ProducerContext : no chain writes");
+            }
+
+            @Override
+            public WriteResult writeRefEvent(
+                    ContentRef ref, byte[] schemaHash, java.util.List<EventHash> intendedAfter) {
+                throw new UnsupportedOperationException(
+                        "prepare-only ProducerContext : no chain writes");
+            }
+
+            @Override
+            public Iterator<CarveEvent> events() {
+                return Collections.emptyIterator();
+            }
+
+            @Override
+            public void close() {}
+        };
     }
 
     private static BiConsumer<OutboxEntry, OutboxRepository> stubPublisher() {

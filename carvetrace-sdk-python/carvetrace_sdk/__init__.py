@@ -29,6 +29,7 @@ from carvetrace_sdk.decision_id import DecisionId, new_decision_id
 from carvetrace_sdk.inference import record_inference
 from carvetrace_sdk.input_hash import sha256_input, sha256_pseudonym
 from carvetrace_sdk.oversight import OversightAction, record_oversight
+from carvetrace_sdk.pii import PiiUnacknowledgedError, Producer, Pseudonymizer
 from carvetrace_sdk.schema_hashes import AI_INFERENCE, HUMAN_OVERSIGHT
 
 __all__ = [
@@ -40,9 +41,12 @@ __all__ = [
     "record_inference",
     "record_oversight",
     "OversightAction",
+    "PiiUnacknowledgedError",
+    "Producer",
+    "Pseudonymizer",
     "sha256_input",
     "sha256_pseudonym",
     "AI_INFERENCE",
     "HUMAN_OVERSIGHT",
 ]
-__version__ = "0.4.0"
+__version__ = "0.5.0"

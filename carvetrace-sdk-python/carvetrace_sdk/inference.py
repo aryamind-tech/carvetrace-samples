@@ -17,13 +17,13 @@ import time
 from typing import Iterable, Optional
 
 from carvetrace_sdk._generated import ai_event_pb2
-from carvetrace_sdk.client import IngestionClient, IngestionResponse
 from carvetrace_sdk.decision_id import DecisionId, new_decision_id
+from carvetrace_sdk.pii import Producer
 from carvetrace_sdk.schema_hashes import AI_INFERENCE
 
 
 def record_inference(
-    client: IngestionClient,
+    producer: Producer,
     *,
     model_id: str,
     model_version_hash: bytes,
@@ -41,7 +41,11 @@ def record_inference(
     """Record a single AI inference into the CarveTrace chain.
 
     Args :
-      client             : an `IngestionClient` pointed at the running service.
+      producer           : a `Producer` wrapping the `IngestionClient` with a declared PII
+                           posture (see `carvetrace_sdk.pii.Producer`). The producer either
+                           supplies a `Pseudonymizer` (SDK auto-pseudonymizes the @PII fields
+                           of AiInferenceEvent before serialization) or declares
+                           `pii_self_managed=True` (caller pre-pseudonymizes upstream).
       model_id           : human-readable model identifier (e.g. `"credit-risk-v3"`).
       model_version_hash : 32-byte SHA-256 of the model artifact (weights / config). The
                            SDK does not compute this — the caller hashes once at model
@@ -107,7 +111,12 @@ def record_inference(
         reason_codes=list(reason_codes) if reason_codes is not None else [],
         context_hash=context_hash if context_hash is not None else b"",
     )
+    # B-fail-loud : apply the producer's declared PII posture before serialization. The
+    # constructor of Producer already rejects an unconfigured posture, so prepare() either
+    # returns the proto unchanged (self-managed) or a pseudonymized copy (with_pseudonymizer).
+    event = producer.prepare(event)
     payload = event.SerializeToString()
+    client = producer.client
     # Idempotency token : deterministic-per-decision so a redelivery of the same logical
     # decision is absorbed by the chain dedup. Combining decision_id + payload bytes makes
     # the token stable across retries of the same submission but distinct across genuinely

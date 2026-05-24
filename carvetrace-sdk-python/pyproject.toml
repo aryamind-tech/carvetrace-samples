@@ -1,6 +1,6 @@
 [project]
 name = "carvetrace-sdk-python"
-version = "0.4.0"
+version = "0.5.0"
 description = "Thin Python client for the CarveTrace v0.4 service-mode ingestion endpoint. Builds AI Act audit events (AiInferenceEvent, HumanOversightEvent) and POSTs them to a running carvetrace-service-ingestion instance."
 readme = "README.md"
 requires-python = ">=3.10"

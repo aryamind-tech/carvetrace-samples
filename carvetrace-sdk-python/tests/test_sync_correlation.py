@@ -32,6 +32,7 @@ from carvetrace_sdk import (
     DecisionId,
     IngestionSyncResponse,
     OversightAction,
+    Producer,
     record_inference,
     record_oversight,
 )
@@ -62,8 +63,9 @@ class CapturingClient:
 
 def test_record_inference_sync_returns_event_hash() -> None:
     client = CapturingClient()
+    producer = Producer.acknowledge_pii_self_managed(client)
     decision_id, resp = record_inference(
-        client,  # type: ignore[arg-type]
+        producer,
         model_id="credit-risk-v3",
         model_version_hash=bytes(range(32)),
         input_hash_hex="abc",
@@ -86,11 +88,12 @@ def test_record_inference_sync_returns_event_hash() -> None:
 
 def test_record_oversight_populates_inference_event_hash() -> None:
     client = CapturingClient()
+    producer = Producer.acknowledge_pii_self_managed(client)
     decision_id = DecisionId("ct-pair-x")
     inference_hash = bytes(range(32))  # 32-byte hash from a (real or stub) sync response
 
     resp = record_oversight(
-        client,  # type: ignore[arg-type]
+        producer,
         decision_id=decision_id,
         reviewer_id="reviewer-1",
         action=OversightAction.APPROVE,
@@ -158,9 +161,10 @@ def test_schema_hash_remains_c1b7abe5_regardless_of_field_population() -> None:
 
 def test_sync_and_async_submit_mutually_exclusive() -> None:
     client = CapturingClient()
+    producer = Producer.acknowledge_pii_self_managed(client)
     with pytest.raises(ValueError, match="mutually exclusive"):
         record_inference(
-            client,  # type: ignore[arg-type]
+            producer,
             model_id="m",
             model_version_hash=bytes(32),
             input_hash_hex="abc",

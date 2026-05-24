@@ -22,8 +22,8 @@ import time
 from typing import Optional
 
 from carvetrace_sdk._generated import ai_event_pb2
-from carvetrace_sdk.client import IngestionClient
 from carvetrace_sdk.decision_id import DecisionId
+from carvetrace_sdk.pii import Producer
 from carvetrace_sdk.schema_hashes import HUMAN_OVERSIGHT
 
 
@@ -38,7 +38,7 @@ class OversightAction(enum.IntEnum):
 
 
 def record_oversight(
-    client: IngestionClient,
+    producer: Producer,
     *,
     decision_id: DecisionId,
     reviewer_id: str,
@@ -54,7 +54,11 @@ def record_oversight(
     """Record a human oversight verdict for a previously-recorded AI inference.
 
     Args :
-      client                    : an `IngestionClient` pointed at the running service.
+      producer                  : a `Producer` wrapping the `IngestionClient` with a
+                                  declared PII posture (see `carvetrace_sdk.pii.Producer`).
+                                  The producer either supplies a `Pseudonymizer` (SDK
+                                  auto-pseudonymizes ``reviewer_id`` before serialization)
+                                  or declares ``pii_self_managed=True``.
       decision_id               : the decision id returned by `record_inference` — pairs
                                   this oversight event with that inference.
       reviewer_id               : human reviewer's id (@PII per proto schema).
@@ -101,7 +105,10 @@ def record_oversight(
         reviewer_key_fingerprint=reviewer_key_fingerprint,
         reviewer_signature=reviewer_signature,
     )
+    # B-fail-loud : apply the producer's declared PII posture before serialization.
+    event = producer.prepare(event)
     payload = event.SerializeToString()
+    client = producer.client
     idempotency_token = hashlib.sha256(
         f"ai.oversight:{decision_id}:".encode("utf-8") + payload
     ).digest()

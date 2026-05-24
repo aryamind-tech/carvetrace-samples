@@ -17,8 +17,8 @@ from carvetrace_sdk import (
     AI_INFERENCE,
     HUMAN_OVERSIGHT,
     DecisionId,
-    IngestionClient,
     OversightAction,
+    Producer,
     new_decision_id,
     record_inference,
     record_oversight,
@@ -43,11 +43,16 @@ class CapturingClient:
         )
 
 
+def _producer(client) -> Producer:
+    """Wrap a capturing client in a self-managed Producer for tests that pre-pseudonymize."""
+    return Producer.acknowledge_pii_self_managed(client)
+
+
 def test_record_inference_builds_correct_proto_and_headers() -> None:
     client = CapturingClient()
     did = DecisionId("ct-test-fixed-id")
     out_did, resp = record_inference(
-        client,  # type: ignore[arg-type]
+        _producer(client),
         model_id="credit-risk-v3",
         model_version_hash=bytes(range(32)),
         input_hash_hex=sha256_input("opaque-pseudonym-xyz"),
@@ -81,7 +86,7 @@ def test_record_inference_builds_correct_proto_and_headers() -> None:
 def test_record_inference_generates_decision_id_when_omitted() -> None:
     client = CapturingClient()
     did, _ = record_inference(
-        client,  # type: ignore[arg-type]
+        _producer(client),
         model_id="m",
         model_version_hash=bytes(32),
         input_hash_hex="0" * 64,
@@ -97,7 +102,7 @@ def test_record_inference_rejects_bad_model_version_hash_width() -> None:
     client = CapturingClient()
     with pytest.raises(ValueError, match="model_version_hash must be 32 bytes"):
         record_inference(
-            client,  # type: ignore[arg-type]
+            _producer(client),
             model_id="m",
             model_version_hash=b"too-short",
             input_hash_hex="0" * 64,
@@ -123,8 +128,9 @@ def test_idempotency_token_is_deterministic_per_payload() -> None:
         decision_id=did,
         inference_hlc=1234567890,  # pinned so payloads are byte-identical
     )
-    record_inference(client, **common)  # type: ignore[arg-type]
-    record_inference(client, **common)  # type: ignore[arg-type]
+    producer = _producer(client)
+    record_inference(producer, **common)
+    record_inference(producer, **common)
     assert client.calls[0]["idempotency_token"] == client.calls[1]["idempotency_token"]
 
 
@@ -142,8 +148,9 @@ def test_idempotency_token_distinct_across_decision_ids() -> None:
         subject_pseudonym="s",
         inference_hlc=1234567890,
     )
-    record_inference(client, decision_id=DecisionId("ct-a"), **common)  # type: ignore[arg-type]
-    record_inference(client, decision_id=DecisionId("ct-b"), **common)  # type: ignore[arg-type]
+    producer = _producer(client)
+    record_inference(producer, decision_id=DecisionId("ct-a"), **common)
+    record_inference(producer, decision_id=DecisionId("ct-b"), **common)
     assert client.calls[0]["idempotency_token"] != client.calls[1]["idempotency_token"]
 
 
@@ -151,7 +158,7 @@ def test_record_oversight_carries_decision_id_in_rationale() -> None:
     client = CapturingClient()
     did = DecisionId("ct-pair-id")
     resp = record_oversight(
-        client,  # type: ignore[arg-type]
+        _producer(client),
         decision_id=did,
         reviewer_id="reviewer-1",
         action=OversightAction.APPROVE,
@@ -174,7 +181,7 @@ def test_record_oversight_requires_override_decision_for_OVERRIDE() -> None:
     client = CapturingClient()
     with pytest.raises(ValueError, match="override_decision is required when action == OVERRIDE"):
         record_oversight(
-            client,  # type: ignore[arg-type]
+            _producer(client),
             decision_id=DecisionId("ct-x"),
             reviewer_id="r",
             action=OversightAction.OVERRIDE,
@@ -188,7 +195,7 @@ def test_record_oversight_rejects_bad_reviewer_key_fingerprint_width() -> None:
     client = CapturingClient()
     with pytest.raises(ValueError, match="reviewer_key_fingerprint must be 32 bytes"):
         record_oversight(
-            client,  # type: ignore[arg-type]
+            _producer(client),
             decision_id=DecisionId("ct-x"),
             reviewer_id="r",
             action=OversightAction.APPROVE,
