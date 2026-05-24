@@ -4,6 +4,7 @@
  */
 package com.carvetrace.service.ingestion;
 
+import com.carvetrace.sdk.adapter.rocksdb.IndexableFieldExtractor;
 import com.carvetrace.sdk.adapter.rocksdb.RocksDbInboundBuffer;
 import com.carvetrace.sdk.adapter.rocksdb.RocksDbProducerContext;
 import com.carvetrace.sdk.chain.ProducerContext;
@@ -59,10 +60,38 @@ public class IngestionConfig {
      * on the interface still see it correctly via Spring's polymorphic dispatch.
      */
     @Bean(destroyMethod = "close")
-    public RocksDbProducerContext producerContext(IngestionProperties props, KeyPair keyPair)
+    public RocksDbProducerContext producerContext(
+            IngestionProperties props, KeyPair keyPair, IndexableFieldExtractor payloadIndex)
             throws IOException {
-        return new RocksDbProducerContext(
-                props.producerId(), props.shardId(), props.dataDir(), keyPair);
+        RocksDbProducerContext ctx =
+                new RocksDbProducerContext(
+                        props.producerId(), props.shardId(), props.dataDir(), keyPair);
+        // Phase D.4 — wire the payload-field extractor so every writeEvent populates the
+        // idx: side-index atomically with the payload. Default would have been NO_OP (no
+        // index writes).
+        ctx.setPayloadFieldExtractor(payloadIndex);
+        return ctx;
+    }
+
+    /**
+     * Phase D.2 / D.4 — payload-field extractor injected into the producer context. Hardcoded
+     * to the AI Act first-class schemas ; deliberately PII-free (see {@link
+     * AiActPayloadFieldExtractor} for the field selection rationale).
+     */
+    @Bean
+    public IndexableFieldExtractor payloadFieldExtractor() {
+        return new AiActPayloadFieldExtractor();
+    }
+
+    /**
+     * Phase D.3 — backfill the payload-field index on app-ready for any events that pre-date
+     * the writer hook. Runs async on a non-Tomcat thread ; idempotent (skipped when the index
+     * already has at least one entry).
+     */
+    @Bean
+    public PayloadFieldIndexBackfillRunner payloadFieldIndexBackfillRunner(
+            RocksDbProducerContext context, IndexableFieldExtractor payloadIndex) {
+        return new PayloadFieldIndexBackfillRunner(context, payloadIndex);
     }
 
     /** Dedup-index GC runner — periodic prune per the operator's retention window. */
