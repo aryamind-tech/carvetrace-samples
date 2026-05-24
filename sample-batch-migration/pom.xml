@@ -13,7 +13,7 @@
     <dependencies>
         <dependency>
             <groupId>ma.aryamind.carvetrace</groupId>
-            <artifactId>carvetrace-sdk-java-core</artifactId>
+            <artifactId>carvetrace-sdk-java</artifactId>
             <version>0.1.0-SNAPSHOT</version>
         </dependency>
         <dependency>
