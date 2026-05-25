@@ -149,3 +149,148 @@ flipped byte cryptographically".
 - Nothing else built. No Phase 1 work started.
 
 **Waiting for your decision : A, B, C, D, or some variant.**
+
+---
+
+# Follow-up — Retry from Windows-native Docker Desktop (2026-05-22)
+
+Status : **STOP again — hypothesis refuted, throttle is at Docker Hub's CDN,
+not WSL.**
+
+Elapsed on this attempt : ~45 min (pull attempts + direct-curl
+characterisation + this writeup).
+
+## What was tested
+
+Docker Desktop 4.74.0 is now installed on Windows (engine running in its own
+WSL2-backed VM). Pulls from the `othman` Ubuntu-22.04 distro route through
+Docker Desktop's VM, so the egress is Windows-side networking — not the
+Ubuntu distro's WSL2 NAT. Same residential link as the first attempt.
+
+The operator's hypothesis to test : *"the Cloudflare reset that killed the
+WSL attempt was a WSL-networking artefact ; pulling natively from Windows
+will let the image come down."*
+
+## Smoke results (fast)
+
+| Test | Result | Time |
+|---|---|---|
+| `docker pull alpine:3.20` | ✓ pulled cleanly | seconds |
+| `curl https://registry-1.docker.io/v2/` from inside docker network | ✓ HTTP 200 | 0.5 s |
+| `curl https://production.cloudflare.docker.com/` | ✓ reachable (HTTP 403 as expected unauthenticated) | 0.6 s |
+
+Basic registry + CDN connectivity is fine from Windows-Docker-Desktop's
+network. No DNS, no firewall, no MTU issue.
+
+## The Frappe pull (slow / stuck)
+
+Two attempts back-to-back. Each behaved identically :
+- 13 of 15 amd64 layers reach `Download complete` within the first 3–4 min
+  (these are the small layers, ~138 MB combined).
+- The two large layers stall :
+  - `sha256:e29ef63e4022…` — **200.9 MB**
+  - `sha256:87774f48e82b…` — **445.7 MB**
+- `docker system df` size frozen at 150.4 MB (138 MB Frappe small + 12 MB
+  alpine) for **6+ min of continuous polling** in attempt 1, then **16+ min**
+  in attempt 2.
+- No `connection reset by peer` error appeared in either attempt — failure
+  mode this time is **silent throttle**, not abrupt reset.
+
+## Direct-curl characterisation (the smoking gun)
+
+To rule out a Docker-CLI bug, I authenticated against the registry, fetched
+the multi-arch manifest, drilled into the amd64 manifest, and pulled the
+**200.9 MB layer blob** directly with `curl`:
+
+```
+HTTP=200  SIZE=39,219,851 / 210,637,578  TIME=300 s (curl --max-time 300 hit)
+Sustained throughput : ~130 KB/s
+```
+
+39 MB of 200 MB in 5 min, then curl timed out. **HTTP 200 the whole way, no
+reset.** At ~130 KB/s sustained, the 200 MB layer needs ~25 min and the
+445 MB layer needs ~57 min — assuming the throttle holds and nothing else
+breaks. ~80–90 min minimum for these two layers alone, and that's the
+optimistic floor.
+
+`alpine:3.20` (separate manifest, different blob set) pulls in seconds. The
+**throttle is per-image** — specifically applied to Frappe's blob endpoint at
+the Cloudflare edge serving this origin.
+
+## What this means
+
+- The **WSL hypothesis is refuted**. Windows-native Docker Desktop has the
+  same problem. The throttle is at Docker Hub's CDN for the Frappe image,
+  not in WSL.
+- The failure mode is **different** (silent stall vs explicit reset) but the
+  practical outcome is identical : pull does not complete in any usable
+  window.
+- Likely cause : Docker Hub's anonymous-pull rate-limiting degrading
+  throughput, or per-edge bandwidth shaping on large unauthenticated
+  transfers. Could also be ISP-side throttle on this residential link
+  specifically against Cloudflare's CDN — but `curl` had no problem at
+  all with the registry's small endpoints, only with the layer blobs.
+
+## Gate status (operator's stated exit criterion)
+
+| Gate | Status |
+|---|---|
+| 1. Pull frappe/erpnext from Windows | ❌ stalls on the 2 large layers (646 MB combined) |
+| 2. Boot stack with HRMS baked + `server_script_enabled` | ⛔ unreachable, blocked by gate 1 |
+| 3. Webhook + Server Script fire on Job Applicant insert | ⛔ unreachable, blocked by gate 1 |
+
+**No hook fired this attempt either.** Same exit criterion fires : STOP →
+present cost → re-decide.
+
+## Mitigations that would unblock gate 1
+
+In order of operator effort / latency :
+
+1. **Authenticated pull** (`docker login` against a free Docker Hub account).
+   Anonymous pulls share a tight global bucket ; authenticated pulls get a
+   different, usually-faster bucket. **Cheapest test, ~30 s to try.**
+2. **Use a Docker Hub mirror or proxy registry** (`mirror.gcr.io`,
+   `public.ecr.aws`, or a GitHub Container Registry mirror of
+   `frappe/erpnext` if one exists). Most public mirrors have no anonymous
+   throttle on blob endpoints.
+3. **Pre-bake the image on a different network** (operator's home/office
+   fibre, a cloud VM, or a CI runner) and ship the result as a
+   `docker save` tarball — this is **Option A** from the prior report,
+   unchanged.
+4. **Wait it out** on a clean overnight pull with `docker pull --quiet` and
+   a no-timeout wrapper. Even at 130 KB/s, 700 MB ≈ 1 h 30 min if the
+   throttle is steady. Could work, no guarantee.
+
+## Verdict and recommendation
+
+The operator's instinct was right that runtime is the only reliable check —
+and runtime confirms what source-only review couldn't see. **Pivoting on the
+"Windows fixes the pull" hypothesis didn't change the answer.**
+
+Recommendation order (unchanged in substance, refined by the new data) :
+
+1. **Try gate 1 once more with `docker login` first.** 30-second test. If
+   the authenticated pull completes in a reasonable time, gates 2 + 3 are
+   back on the table and the original Frappe plan resumes. This is the
+   only cheap experiment that hasn't been done.
+2. If `docker login` doesn't unblock it : **B (Streamlit shell, 2 days,
+   zero docker-pull risk)** is the cleanest path forward. The Article 14
+   cryptographic story is identical to Frappe's — the HR UI chrome is
+   replaceable.
+3. **A (pre-baked tarball)** stays viable if the operator specifically
+   wants the "real OSS product" signal for prospects. The bake step itself
+   has not been tried — it needs a beefy link or a cloud VM, which we
+   haven't lined up.
+
+## What's committed
+
+Nothing additional. The pulled small layers (138 MB) sit in the local
+Docker cache and don't need cleaning ; they're free re-use for any future
+Frappe attempt.
+
+This appendix is the only artefact of attempt 2.
+
+**Waiting for operator call : (1) try `docker login` + re-pull, (2)
+pivot to B, (3) line up an A pre-bake on a beefy network, or something
+else.**
+
