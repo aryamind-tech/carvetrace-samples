@@ -22,6 +22,19 @@ server:
 # Every value below is env-overridable via Spring's relaxed binding :
 #   CARVETRACE_INGESTION_PRODUCER_ID=payments  (etc.)
 carvetrace:
+  # ----- Starter-level keys (CarveProperties / CarveAutoConfiguration) -----
+  # These wire the spring-boot-starter's ChainHeadStore + ConsumerCheckpointer
+  # beans. Distinct from the ingestion-service's own IngestionProperties below,
+  # which read the same paths via the legacy carvetrace.ingestion.* prefix.
+  # Operator sets the chain dir + key path ONCE under carvetrace.ingestion.*
+  # (the legacy block kept for backward compat) ; the starter keys reference
+  # them via ${} placeholder expansion so there's no duplication / drift.
+  signing:
+    key-path: ${carvetrace.ingestion.key-path}
+  store:
+    mode: embedded
+    embedded-data-dir: ${carvetrace.ingestion.data-dir}
+
   ingestion:
     # Producer identity for the chain.
     producer-id: default-producer
