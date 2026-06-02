@@ -29,7 +29,9 @@ from carvetrace_sdk._generated import ai_event_pb2, lifecycle_event_pb2
 # carve_report.proto) did NOT touch the chain-event schema_hashes —
 # this is the Path A correctness proof.
 _EXPECTED_AI_INFERENCE_HEX: Final[str] = (
-    "00902b99c6634bf573d1971923443d4699409b0e651f68459dd9eb974f09d494"
+    # CARVETRACE.LLM.PARITY 2026-06-02 — post-enrichment AI_INFERENCE hash.
+    # Pre-enrichment was 00902b99c6634bf573d1971923443d4699409b0e651f68459dd9eb974f09d494.
+    "2442b2d878721e9469657a56566b7d8262a5bea984de322e46e14b92bd49bf3a"
 )
 _EXPECTED_HUMAN_OVERSIGHT_HEX: Final[str] = (
     "c1b7abe5c79bd169d8ac747234d0b8dafc9bce9e266a89fd733b9f2d0914c531"
