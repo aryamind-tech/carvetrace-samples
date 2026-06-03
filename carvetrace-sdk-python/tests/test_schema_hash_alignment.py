@@ -28,8 +28,16 @@ from carvetrace_sdk._generated import ai_event_pb2, lifecycle_event_pb2
 # TsaAnchor proto edit (qualification_oid added to carve_report.proto only) did NOT
 # touch the chain-event schema_hashes — Path A confirmation, Python-side belt-and-
 # suspenders for the Java-side LifecycleSchemaHashStabilityTest.
+#
+# AI_INFERENCE re-pinned 2026-06-03 after the CARVETRACE.LLM.PARITY enrichment
+# (2026-06-02) added input_blob_hash / output_blob_hash / governing_policy_hash /
+# decision_source to AiInferenceEvent, rotating the descriptor SHA-256 from
+# 00902b99c6634bf573d1971923443d4699409b0e651f68459dd9eb974f09d494 (pre-LLM.PARITY)
+# to the value below. Module-side pin in carvetrace_sdk/schema_hashes.py was updated
+# in the LLM.PARITY commit ; this test-side pin missed the same update — Piece 3
+# Phase 0 (2026-06-03) closes the drift so Piece 3 smokes run against a green suite.
 EXPECTED_AI_INFERENCE_HEX = (
-    "00902b99c6634bf573d1971923443d4699409b0e651f68459dd9eb974f09d494"
+    "2442b2d878721e9469657a56566b7d8262a5bea984de322e46e14b92bd49bf3a"
 )
 EXPECTED_HUMAN_OVERSIGHT_HEX = (
     "c1b7abe5c79bd169d8ac747234d0b8dafc9bce9e266a89fd733b9f2d0914c531"
