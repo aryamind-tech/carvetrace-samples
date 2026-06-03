@@ -19,6 +19,7 @@ from typing import Any, Dict, List
 import pytest
 
 from carvetrace_sdk import (
+    UNBOUND_OVERSIGHT,
     DecisionId,
     OversightAction,
     PiiUnacknowledgedError,
@@ -111,6 +112,7 @@ def test_with_pseudonymizer_replaces_pii_fields() -> None:
 def test_record_oversight_pseudonymizes_reviewer_id() -> None:
     client = CapturingClient()
     producer = Producer.with_pseudonymizer(client, DeterministicPseudo())
+    # PII test — binding semantics are irrelevant here. UNBOUND_OVERSIGHT keeps that explicit.
     record_oversight(
         producer,
         decision_id=DecisionId("ct-1"),
@@ -118,6 +120,7 @@ def test_record_oversight_pseudonymizes_reviewer_id() -> None:
         action=OversightAction.APPROVE,
         rationale="ok",
         reviewer_key_fingerprint=bytes(32),
+        inference_event_hash=UNBOUND_OVERSIGHT,
     )
     parsed = ai_event_pb2.HumanOversightEvent()
     parsed.ParseFromString(client.calls[0]["payload"])

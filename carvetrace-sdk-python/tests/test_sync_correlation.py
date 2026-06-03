@@ -29,6 +29,7 @@ from google.protobuf import descriptor_pb2
 
 from carvetrace_sdk import (
     HUMAN_OVERSIGHT,
+    UNBOUND_OVERSIGHT,
     DecisionId,
     IngestionSyncResponse,
     OversightAction,
@@ -157,6 +158,136 @@ def test_schema_hash_remains_c1b7abe5_regardless_of_field_population() -> None:
     )
     # And it MUST equal the constant the SDK exports.
     assert schema_hash == HUMAN_OVERSIGHT.hex()
+
+
+# ----------------------------------------------------------------------------
+# Piece 2 (Article 14 first-class default, 2026-06-03) — `inference_event_hash`
+# is now REQUIRED. The polymorphic input accepts bytes, an IngestionSyncResponse
+# (auto-extracts the chain hash — the natural round-trip pattern), or the loud
+# opt-out sentinel UNBOUND_OVERSIGHT.
+# ----------------------------------------------------------------------------
+
+
+def test_record_oversight_accepts_sync_response_directly_and_binds_real_hash() -> None:
+    """Round-trip pattern : record_inference(sync=True) → IngestionSyncResponse →
+    record_oversight(inference_event_hash=resp). The SDK extracts
+    event_hash_bytes and writes it into the proto. Caller never touches bytes."""
+    client = CapturingClient()
+    producer = Producer.acknowledge_pii_self_managed(client)
+    decision_id, sync_resp = record_inference(
+        producer,
+        model_id="credit-risk-v3",
+        model_version_hash=bytes(range(32)),
+        input_hash_hex="abc",
+        decision="APPROVE",
+        confidence=0.9,
+        subject_pseudonym="sub",
+        sync=True,
+    )
+    expected_hash = sync_resp.event_hash_bytes
+    assert expected_hash is not None and len(expected_hash) == 32
+
+    record_oversight(
+        producer,
+        decision_id=decision_id,
+        reviewer_id="reviewer-1",
+        action=OversightAction.APPROVE,
+        rationale="Looks reasonable.",
+        reviewer_key_fingerprint=bytes(32),
+        inference_event_hash=sync_resp,  # <-- response object, not bytes
+    )
+    payload = client.submit_calls[0]["payload"]
+    parsed = ai_event_pb2.HumanOversightEvent()
+    parsed.ParseFromString(payload)
+    assert parsed.inference_event_hash == expected_hash, (
+        "record_oversight MUST extract event_hash_bytes from IngestionSyncResponse "
+        "and write it into HumanOversightEvent.inference_event_hash — Piece 2 default"
+    )
+
+
+def test_record_oversight_requires_inference_event_hash_kwarg() -> None:
+    """Piece 2 : the silent b'' default is GONE. A call without
+    inference_event_hash raises TypeError — Python's standard 'missing required
+    keyword' error."""
+    client = CapturingClient()
+    producer = Producer.acknowledge_pii_self_managed(client)
+    with pytest.raises(TypeError, match="inference_event_hash"):
+        record_oversight(
+            producer,
+            decision_id=DecisionId("ct-no-hash"),
+            reviewer_id="r",
+            action=OversightAction.APPROVE,
+            rationale="r",
+            reviewer_key_fingerprint=bytes(32),
+            # inference_event_hash deliberately missing
+        )
+
+
+def test_unbound_oversight_sentinel_opts_out_explicitly() -> None:
+    """The loud opt-out path. The proto field comes out empty, the binding
+    verifier will reject the resulting event — that's the documented contract.
+    A caller writing this line has acknowledged the consequence."""
+    client = CapturingClient()
+    producer = Producer.acknowledge_pii_self_managed(client)
+    record_oversight(
+        producer,
+        decision_id=DecisionId("ct-legacy-flow"),
+        reviewer_id="r",
+        action=OversightAction.APPROVE,
+        rationale="r",
+        reviewer_key_fingerprint=bytes(32),
+        inference_event_hash=UNBOUND_OVERSIGHT,
+    )
+    payload = client.submit_calls[0]["payload"]
+    parsed = ai_event_pb2.HumanOversightEvent()
+    parsed.ParseFromString(payload)
+    assert parsed.inference_event_hash == b"", (
+        "UNBOUND_OVERSIGHT must produce an empty inference_event_hash — the "
+        "binding verifier rejects this, by design"
+    )
+
+
+def test_record_oversight_rejects_wrong_length_bytes_loudly() -> None:
+    """A 64-char hex string handed in as bytes-by-mistake (a common sidecar
+    bug) must FAIL at call time, not silently produce an unbinding event."""
+    client = CapturingClient()
+    producer = Producer.acknowledge_pii_self_managed(client)
+    with pytest.raises(ValueError, match="exactly 32 bytes"):
+        record_oversight(
+            producer,
+            decision_id=DecisionId("ct-wrong-len"),
+            reviewer_id="r",
+            action=OversightAction.APPROVE,
+            rationale="r",
+            reviewer_key_fingerprint=bytes(32),
+            inference_event_hash=b"\xab" * 64,  # 64 bytes — wrong length
+        )
+
+
+def test_sidecar_pattern_still_works_unchanged() -> None:
+    """Regression guard for /tmp/n8n-spike/sidecar-spike/sidecar.py:251,265.
+    The sidecar decodes a hex string to bytes and passes them via the
+    inference_event_hash kwarg. This MUST keep working after the Piece 2 flip
+    — the keyword name + bytes-accepting path are preserved."""
+    client = CapturingClient()
+    producer = Producer.acknowledge_pii_self_managed(client)
+    # Mimic exactly the sidecar's bytes.fromhex(req.inference_event_hash_hex) :
+    inference_hash = bytes.fromhex("ab" * 32)
+    record_oversight(
+        producer,
+        decision_id=DecisionId("ct-sidecar-1"),
+        reviewer_id="reviewer-1",
+        action=OversightAction.APPROVE,
+        rationale="ok",
+        reviewer_key_fingerprint=bytes(32),
+        inference_event_hash=inference_hash,
+    )
+    payload = client.submit_calls[0]["payload"]
+    parsed = ai_event_pb2.HumanOversightEvent()
+    parsed.ParseFromString(payload)
+    assert parsed.inference_event_hash == inference_hash, (
+        "the existing sidecar caller pattern (bytes kwarg) MUST still bind correctly"
+    )
 
 
 def test_sync_and_async_submit_mutually_exclusive() -> None:

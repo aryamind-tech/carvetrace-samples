@@ -16,6 +16,7 @@ import pytest
 from carvetrace_sdk import (
     AI_INFERENCE,
     HUMAN_OVERSIGHT,
+    UNBOUND_OVERSIGHT,
     DecisionId,
     OversightAction,
     Producer,
@@ -157,6 +158,8 @@ def test_idempotency_token_distinct_across_decision_ids() -> None:
 def test_record_oversight_carries_decision_id_in_rationale() -> None:
     client = CapturingClient()
     did = DecisionId("ct-pair-id")
+    # This test pins the rationale-prefix soft-correlation contract — it doesn't
+    # exercise binding. UNBOUND_OVERSIGHT keeps that intent explicit post-Piece 2.
     resp = record_oversight(
         _producer(client),
         decision_id=did,
@@ -164,6 +167,7 @@ def test_record_oversight_carries_decision_id_in_rationale() -> None:
         action=OversightAction.APPROVE,
         rationale="Looked at the inputs, decision is reasonable.",
         reviewer_key_fingerprint=bytes(32),
+        inference_event_hash=UNBOUND_OVERSIGHT,
     )
     assert resp.buffered is True
     call = client.calls[0]
@@ -187,7 +191,8 @@ def test_record_oversight_requires_override_decision_for_OVERRIDE() -> None:
             action=OversightAction.OVERRIDE,
             rationale="",
             reviewer_key_fingerprint=bytes(32),
-            # override_decision omitted
+            inference_event_hash=UNBOUND_OVERSIGHT,
+            # override_decision omitted — the actual assertion is about OVERRIDE validation
         )
 
 
@@ -201,4 +206,5 @@ def test_record_oversight_rejects_bad_reviewer_key_fingerprint_width() -> None:
             action=OversightAction.APPROVE,
             rationale="ok",
             reviewer_key_fingerprint=b"short",
+            inference_event_hash=UNBOUND_OVERSIGHT,
         )
