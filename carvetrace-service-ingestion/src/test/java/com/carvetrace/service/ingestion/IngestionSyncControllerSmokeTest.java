@@ -42,8 +42,11 @@ import org.springframework.test.web.servlet.MockMvc;
  */
 class IngestionSyncControllerSmokeTest {
 
+    // CARVETRACE.SCHEMA_INTEGRITY Phase 1 — the sync controller also rejects unrecognized
+    // schema_hashes. Use a real LifecycleSchemaHashes constant for happy-path coverage.
     private static final String VALID_SCHEMA_HEX =
-            HexFormat.of().formatHex(new byte[32]);
+            HexFormat.of()
+                    .formatHex(com.carvetrace.protocol.lifecycle.LifecycleSchemaHashes.AI_INFERENCE);
 
     private static KeyPair keyPair;
 
@@ -178,6 +181,27 @@ class IngestionSyncControllerSmokeTest {
                                     .content(new byte[] {1}))
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.status").value("EMPTY_IDEMPOTENCY_TOKEN"));
+        }
+    }
+
+    @Test
+    void unknown_schema_hash_returns_400_unknown_schema_hash(@TempDir Path tmp) throws Exception {
+        // CARVETRACE.SCHEMA_INTEGRITY Phase 1 smoke 2b (sync endpoint) — unknown 32-byte
+        // discriminators MUST be refused at the sync endpoint too, otherwise callers could
+        // side-step the async gate.
+        try (RocksDbProducerContext ctx =
+                new RocksDbProducerContext("payments", 0, tmp, keyPair)) {
+            MockMvc mvc = mvcOver(ctx);
+            String junkSchemaHashHex = HexFormat.of().formatHex(new byte[32]);
+            mvc.perform(
+                            post("/ingest-sync")
+                                    .contentType("application/x-protobuf")
+                                    .header("X-CarveTrace-Event-Type", "ai.inference")
+                                    .header("X-CarveTrace-Schema-Hash", junkSchemaHashHex)
+                                    .header("X-CarveTrace-Idempotency-Token", "deadbeef")
+                                    .content(new byte[] {1}))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.status").value("UNKNOWN_SCHEMA_HASH"));
         }
     }
 

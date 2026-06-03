@@ -4,11 +4,16 @@
  */
 package com.carvetrace.service.ingestion;
 
+import com.carvetrace.protocol.lifecycle.LifecycleSchemaHashes;
 import com.carvetrace.protocol.producer.WriteResult;
 import com.carvetrace.sdk.adapter.rocksdb.RocksDbProducerContext;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.logging.Logger;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -62,10 +67,35 @@ public class IngestionSyncController {
     private static final String SCHEMA_HASH_HEADER = "X-CarveTrace-Schema-Hash";
     private static final String TOKEN_HEADER = "X-CarveTrace-Idempotency-Token";
 
+    /**
+     * CARVETRACE.SCHEMA_INTEGRITY Phase 1 — same defence-in-depth registry as
+     * {@link IngestionController#KNOWN_SCHEMA_HASHES_HEX}. The sync endpoint must enforce the
+     * same discipline ; otherwise a caller could side-step the async path's check.
+     */
+    private static final Set<String> KNOWN_SCHEMA_HASHES_HEX = collectKnownSchemaHashesHex();
+
     private final RocksDbProducerContext producerContext;
 
     public IngestionSyncController(RocksDbProducerContext producerContext) {
         this.producerContext = producerContext;
+    }
+
+    private static Set<String> collectKnownSchemaHashesHex() {
+        Set<String> out = new LinkedHashSet<>();
+        for (Field f : LifecycleSchemaHashes.class.getDeclaredFields()) {
+            int mods = f.getModifiers();
+            if (!Modifier.isPublic(mods) || !Modifier.isStatic(mods)) continue;
+            if (f.getType() != byte[].class) continue;
+            try {
+                byte[] value = (byte[]) f.get(null);
+                if (value != null && value.length == 32) {
+                    out.add(HexFormat.of().formatHex(value));
+                }
+            } catch (IllegalAccessException ignored) {
+                // public static fields are accessible ; defensive.
+            }
+        }
+        return Set.copyOf(out);
     }
 
     @PostMapping(consumes = {MediaType.APPLICATION_OCTET_STREAM_VALUE, "application/x-protobuf"})
@@ -92,6 +122,20 @@ public class IngestionSyncController {
                     .body(new IngestionSyncResponse(
                             "INVALID_SCHEMA_HASH",
                             "schemaHash MUST be 32 bytes (64 hex chars) ; got " + schemaHash.length,
+                            null,
+                            null));
+        }
+        String schemaHashHexLower = HexFormat.of().formatHex(schemaHash);
+        if (!KNOWN_SCHEMA_HASHES_HEX.contains(schemaHashHexLower)) {
+            return ResponseEntity.badRequest()
+                    .body(new IngestionSyncResponse(
+                            "UNKNOWN_SCHEMA_HASH",
+                            "schemaHash "
+                                    + schemaHashHexLower
+                                    + " is not a recognized typed-proto descriptor hash."
+                                    + " The ingestion service refuses to enqueue payloads"
+                                    + " stamped with an unregistered discriminator — CARVETRACE"
+                                    + ".SCHEMA_INTEGRITY Phase 1.",
                             null,
                             null));
         }

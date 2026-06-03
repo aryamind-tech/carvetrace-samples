@@ -32,7 +32,11 @@ import org.springframework.test.web.servlet.MockMvc;
  */
 class IngestionControllerSmokeTest {
 
-    private static final String VALID_SCHEMA_HEX = HexFormat.of().formatHex(new byte[32]);
+    // CARVETRACE.SCHEMA_INTEGRITY Phase 1 — the controller now rejects any unrecognized
+    // schema_hash. Use a real LifecycleSchemaHashes constant for happy-path coverage.
+    private static final String VALID_SCHEMA_HEX =
+            HexFormat.of()
+                    .formatHex(com.carvetrace.protocol.lifecycle.LifecycleSchemaHashes.AI_INFERENCE);
     private static final String VALID_TOKEN_HEX = "0102deadbeef";
 
     private MockInboundBuffer buffer;
@@ -110,6 +114,24 @@ class IngestionControllerSmokeTest {
                                 .content(new byte[] {1, 2, 3}))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value("EMPTY_IDEMPOTENCY_TOKEN"));
+    }
+
+    @Test
+    void unknown_schema_hash_returns_400_unknown_schema_hash() throws Exception {
+        // CARVETRACE.SCHEMA_INTEGRITY Phase 1 smoke 2b — server side rejects any 32-byte
+        // value that is not a registered LifecycleSchemaHashes constant. Width is OK, hex is
+        // OK, but the value is junk — the controller MUST refuse the enqueue.
+        String junkSchemaHashHex =
+                HexFormat.of().formatHex(new byte[32]); // 32 zero bytes, not registered
+        mvc.perform(
+                        post("/ingest")
+                                .contentType("application/x-protobuf")
+                                .header("X-CarveTrace-Event-Type", "ai.inference")
+                                .header("X-CarveTrace-Schema-Hash", junkSchemaHashHex)
+                                .header("X-CarveTrace-Idempotency-Token", VALID_TOKEN_HEX)
+                                .content(new byte[] {1, 2, 3}))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value("UNKNOWN_SCHEMA_HASH"));
     }
 
     @Test
