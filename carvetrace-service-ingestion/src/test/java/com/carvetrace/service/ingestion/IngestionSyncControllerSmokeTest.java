@@ -42,11 +42,20 @@ import org.springframework.test.web.servlet.MockMvc;
  */
 class IngestionSyncControllerSmokeTest {
 
-    // CARVETRACE.SCHEMA_INTEGRITY Phase 1 — the sync controller also rejects unrecognized
-    // schema_hashes. Use a real LifecycleSchemaHashes constant for happy-path coverage.
+    // CARVETRACE.SCHEMA_INTEGRITY Phase 1 + FORGEABILITY Phase C — the sync controller
+    // also rejects unrecognized schema_hashes AND payloads that don't round-trip through
+    // the typed proto the hash pins. Use real LifecycleSchemaHashes constant + real
+    // typed-proto payload for happy-path coverage.
     private static final String VALID_SCHEMA_HEX =
             HexFormat.of()
                     .formatHex(com.carvetrace.protocol.lifecycle.LifecycleSchemaHashes.AI_INFERENCE);
+    private static final byte[] VALID_AI_INFERENCE_PAYLOAD =
+            com.carvetrace.protocol.ai.proto.AiInferenceEvent.newBuilder()
+                    .setModelId("credit-risk-v3")
+                    .setModelVersionHash(
+                            com.google.protobuf.ByteString.copyFrom(new byte[32]))
+                    .build()
+                    .toByteArray();
 
     private static KeyPair keyPair;
 
@@ -74,7 +83,7 @@ class IngestionSyncControllerSmokeTest {
                                     .header(
                                             "X-CarveTrace-Idempotency-Token",
                                             "0102deadbeef")
-                                    .content("inference-bytes".getBytes()))
+                                    .content(VALID_AI_INFERENCE_PAYLOAD))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("WRITTEN"))
                     .andExpect(jsonPath("$.eventHash").isString())
@@ -95,7 +104,7 @@ class IngestionSyncControllerSmokeTest {
                     "ai.inference",
                     VALID_SCHEMA_HEX,
                     token,
-                    "inference-bytes".getBytes(),
+                    VALID_AI_INFERENCE_PAYLOAD,
                     "WRITTEN");
             // Same token again → DEDUPLICATED + same hash.
             String secondHash = extractHash(
@@ -103,7 +112,7 @@ class IngestionSyncControllerSmokeTest {
                     "ai.inference",
                     VALID_SCHEMA_HEX,
                     token,
-                    "inference-bytes".getBytes(),
+                    VALID_AI_INFERENCE_PAYLOAD,
                     "DEDUPLICATED");
             assertEquals(firstHash, secondHash,
                     "DEDUPLICATED response MUST echo the original event hash");
@@ -125,7 +134,7 @@ class IngestionSyncControllerSmokeTest {
             // Simulate the async drain having processed this event already.
             var asyncResult =
                     ctx.writeEvent(
-                            "inference-bytes".getBytes(),
+                            VALID_AI_INFERENCE_PAYLOAD,
                             "ai.inference",
                             new byte[32],
                             java.util.List.of(),
@@ -141,7 +150,7 @@ class IngestionSyncControllerSmokeTest {
                             "ai.inference",
                             VALID_SCHEMA_HEX,
                             HexFormat.of().formatHex(token),
-                            "inference-bytes".getBytes(),
+                            VALID_AI_INFERENCE_PAYLOAD,
                             "DEDUPLICATED");
             assertEquals(
                     asyncHash, syncHash,
@@ -251,6 +260,38 @@ class IngestionSyncControllerSmokeTest {
         int start = idx + "\"eventHash\":\"".length();
         int end = body.indexOf('"', start);
         return body.substring(start, end);
+    }
+
+    @Test
+    void smoke_C_attack_payload_X_stamped_as_type_Y_is_rejected_at_sync_endpoint(
+            @TempDir Path tmp) throws Exception {
+        // CARVETRACE.FORGEABILITY Phase C gap-close proof on /ingest-sync — same shape as
+        // the async controller's smoke. HumanOversightEvent payload stamped with the
+        // AI_INFERENCE schema_hash must fail validation BEFORE reaching writeEvent.
+        try (RocksDbProducerContext ctx =
+                new RocksDbProducerContext("payments", 0, tmp, keyPair)) {
+            MockMvc mvc = mvcOver(ctx);
+            byte[] oversightPayload =
+                    com.carvetrace.protocol.ai.proto.HumanOversightEvent.newBuilder()
+                            .setInferenceEventHash(
+                                    com.google.protobuf.ByteString.copyFrom(new byte[32]))
+                            .setReviewerKeyFingerprint(
+                                    com.google.protobuf.ByteString.copyFrom(new byte[32]))
+                            .setReviewerId("alice")
+                            .setRationale("a rationale that materially differs from any"
+                                    + " ai-inference wire encoding")
+                            .build()
+                            .toByteArray();
+            mvc.perform(
+                            post("/ingest-sync")
+                                    .contentType("application/x-protobuf")
+                                    .header("X-CarveTrace-Event-Type", "ai.inference")
+                                    .header("X-CarveTrace-Schema-Hash", VALID_SCHEMA_HEX)
+                                    .header("X-CarveTrace-Idempotency-Token", "deadbeef")
+                                    .content(oversightPayload))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.status").value("SCHEMA_PAYLOAD_MISMATCH"));
+        }
     }
 
     /** Suppress unused-fixture warnings in IDE — keeps the @TempDir slot referenced. */

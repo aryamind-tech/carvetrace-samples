@@ -32,11 +32,20 @@ import org.springframework.test.web.servlet.MockMvc;
  */
 class IngestionControllerSmokeTest {
 
-    // CARVETRACE.SCHEMA_INTEGRITY Phase 1 — the controller now rejects any unrecognized
-    // schema_hash. Use a real LifecycleSchemaHashes constant for happy-path coverage.
+    // CARVETRACE.SCHEMA_INTEGRITY Phase 1 + FORGEABILITY Phase C — the controller now
+    // rejects any unrecognized schema_hash AND any payload that doesn't round-trip
+    // through the typed proto the hash pins. Use a real LifecycleSchemaHashes constant
+    // AND a real typed-proto payload for happy-path coverage.
     private static final String VALID_SCHEMA_HEX =
             HexFormat.of()
                     .formatHex(com.carvetrace.protocol.lifecycle.LifecycleSchemaHashes.AI_INFERENCE);
+    private static final byte[] VALID_AI_INFERENCE_PAYLOAD =
+            com.carvetrace.protocol.ai.proto.AiInferenceEvent.newBuilder()
+                    .setModelId("credit-risk-v3")
+                    .setModelVersionHash(
+                            com.google.protobuf.ByteString.copyFrom(new byte[32]))
+                    .build()
+                    .toByteArray();
     private static final String VALID_TOKEN_HEX = "0102deadbeef";
 
     private MockInboundBuffer buffer;
@@ -57,7 +66,7 @@ class IngestionControllerSmokeTest {
                                 .header("X-CarveTrace-Schema-Hash", VALID_SCHEMA_HEX)
                                 .header("X-CarveTrace-Idempotency-Token", VALID_TOKEN_HEX)
                                 .header("X-CarveTrace-Request-Id", "client-req-1")
-                                .content("proto-bytes-here".getBytes()))
+                                .content(VALID_AI_INFERENCE_PAYLOAD))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.status").value("BUFFERED"))
                 .andExpect(jsonPath("$.idempotencyToken").value(VALID_TOKEN_HEX));
@@ -79,7 +88,7 @@ class IngestionControllerSmokeTest {
                                 .header("X-CarveTrace-Event-Type", "ai.inference")
                                 .header("X-CarveTrace-Schema-Hash", VALID_SCHEMA_HEX)
                                 .header("X-CarveTrace-Idempotency-Token", VALID_TOKEN_HEX)
-                                .content("any-payload".getBytes()))
+                                .content(VALID_AI_INFERENCE_PAYLOAD))
                 .andExpect(status().isAccepted());
         ProducerInboundRecord enqueued = buffer.lastEnqueued.get();
         if (enqueued == null) throw new AssertionError("controller did not enqueue");
@@ -149,6 +158,9 @@ class IngestionControllerSmokeTest {
 
     @Test
     void buffer_full_returns_503_with_token() throws Exception {
+        // CARVETRACE.FORGEABILITY Phase C — exercise the buffer-full path with a real
+        // typed-proto payload (junk bytes now hit SCHEMA_PAYLOAD_MISMATCH before reaching
+        // the buffer ; this test pins the BUFFER_FULL → 503 contract, not validation).
         buffer.shouldThrowFull = true;
         mvc.perform(
                         post("/ingest")
@@ -156,7 +168,7 @@ class IngestionControllerSmokeTest {
                                 .header("X-CarveTrace-Event-Type", "ai.inference")
                                 .header("X-CarveTrace-Schema-Hash", VALID_SCHEMA_HEX)
                                 .header("X-CarveTrace-Idempotency-Token", VALID_TOKEN_HEX)
-                                .content(new byte[] {1, 2, 3}))
+                                .content(VALID_AI_INFERENCE_PAYLOAD))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.status").value("BUFFER_FULL"))
                 .andExpect(jsonPath("$.idempotencyToken").value(VALID_TOKEN_HEX));
@@ -164,7 +176,11 @@ class IngestionControllerSmokeTest {
 
     @Test
     void payload_passes_through_byte_identically() throws Exception {
-        byte[] originalPayload = {(byte) 0xCA, (byte) 0xFE, (byte) 0xBA, (byte) 0xBE, 0x00, 0x7F};
+        // CARVETRACE.FORGEABILITY Phase C — the byte-identity invariant still holds, just
+        // exercised through a real typed-proto payload now that the controller refuses
+        // arbitrary byte sequences. The producer signs the canonical preimage bytes ;
+        // the buffer MUST forward exactly what arrived on the wire.
+        byte[] originalPayload = VALID_AI_INFERENCE_PAYLOAD;
         mvc.perform(
                         post("/ingest")
                                 .contentType("application/x-protobuf")
@@ -185,6 +201,62 @@ class IngestionControllerSmokeTest {
                         "payload byte " + i + " differs : expected " + originalPayload[i]
                                 + ", got " + got[i]);
             }
+        }
+    }
+
+    @Test
+    void smoke_C_attack_payload_X_stamped_as_type_Y_is_rejected() throws Exception {
+        // CARVETRACE.FORGEABILITY Phase C gap-close proof : a HumanOversightEvent payload
+        // stamped with the AI_INFERENCE schema_hash. Pre-Phase-C this passed (set membership
+        // saw a known hash, bytes went through). Post-Phase-C the server's hash↔payload
+        // cross-check refuses : the parser for AI_INFERENCE either fails on the wire bytes
+        // OR succeeds but the round-trip differs, surfacing SCHEMA_PAYLOAD_MISMATCH.
+        byte[] oversightPayload =
+                com.carvetrace.protocol.ai.proto.HumanOversightEvent.newBuilder()
+                        .setInferenceEventHash(
+                                com.google.protobuf.ByteString.copyFrom(new byte[32]))
+                        .setReviewerKeyFingerprint(
+                                com.google.protobuf.ByteString.copyFrom(new byte[32]))
+                        .setReviewerId("alice")
+                        .setRationale(
+                                "this is a long enough reason to materially differ from any"
+                                        + " ai-inference wire encoding")
+                        .build()
+                        .toByteArray();
+        mvc.perform(
+                        post("/ingest")
+                                .contentType("application/x-protobuf")
+                                .header("X-CarveTrace-Event-Type", "ai.inference")
+                                // ↑ stamped as inference (registry hash), payload is oversight
+                                .header("X-CarveTrace-Schema-Hash", VALID_SCHEMA_HEX)
+                                .header("X-CarveTrace-Idempotency-Token", VALID_TOKEN_HEX)
+                                .content(oversightPayload))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value("SCHEMA_PAYLOAD_MISMATCH"));
+        // And the attack MUST not have reached the buffer.
+        if (buffer.lastEnqueued.get() != null) {
+            throw new AssertionError(
+                    "Phase C : a stamped-as-wrong-type payload reached the buffer ; the network"
+                            + " boundary did NOT refuse the attack");
+        }
+    }
+
+    @Test
+    void smoke_C_garbage_payload_with_valid_schema_hash_is_rejected() throws Exception {
+        // Junk bytes stamped with a registered schema_hash — pre-Phase-C accepted, post-Phase-C
+        // refused (parser fails OR round-trip differs).
+        byte[] junk = {0x01, 0x02, 0x03, 0x04, 0x05};
+        mvc.perform(
+                        post("/ingest")
+                                .contentType("application/x-protobuf")
+                                .header("X-CarveTrace-Event-Type", "ai.inference")
+                                .header("X-CarveTrace-Schema-Hash", VALID_SCHEMA_HEX)
+                                .header("X-CarveTrace-Idempotency-Token", VALID_TOKEN_HEX)
+                                .content(junk))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value("SCHEMA_PAYLOAD_MISMATCH"));
+        if (buffer.lastEnqueued.get() != null) {
+            throw new AssertionError("Phase C : junk payload reached the buffer");
         }
     }
 

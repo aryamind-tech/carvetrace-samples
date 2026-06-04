@@ -4,18 +4,13 @@
  */
 package com.carvetrace.service.ingestion;
 
-import com.carvetrace.protocol.lifecycle.LifecycleSchemaHashes;
 import com.carvetrace.sdk.ingestion.InboundBuffer;
 import com.carvetrace.sdk.ingestion.InboundBufferFullException;
 import com.carvetrace.sdk.ingestion.ProducerInboundRecord;
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -69,45 +64,10 @@ public class IngestionController {
     private static final String TOKEN_HEADER = "X-CarveTrace-Idempotency-Token";
     private static final String REQUEST_ID_HEADER = "X-CarveTrace-Request-Id";
 
-    /**
-     * CARVETRACE.SCHEMA_INTEGRITY Phase 1 — defence-in-depth registry of known schema_hash
-     * values. Built once via reflection over the public static byte[] fields of
-     * {@link LifecycleSchemaHashes}, captured as lowercase hex. The controller refuses to
-     * enqueue any payload whose declared schema_hash is not in this set — preserving the
-     * "system computes type from canonical hashes, never trusts an arbitrary caller label"
-     * discipline at the network boundary.
-     *
-     * <p>Phase 2 will replace this hex-set with a registry-driven type-class map ; for Phase 1
-     * the minimum useful defence is "is this schema_hash known to the runtime at all?". The
-     * stronger client-side check (derive-and-verify against the typed Message) lives in the
-     * Java SDK's {@code EventProducer.WriteRequestBuilder} ; the Python SDK's record_inference
-     * / record_oversight already use the pinned constants. The server-side registry catches
-     * the residual case of an arbitrary 32-byte junk hash that no producer would honestly emit.
-     */
-    private static final Set<String> KNOWN_SCHEMA_HASHES_HEX = collectKnownSchemaHashesHex();
-
     private final InboundBuffer buffer;
 
     public IngestionController(InboundBuffer buffer) {
         this.buffer = buffer;
-    }
-
-    private static Set<String> collectKnownSchemaHashesHex() {
-        Set<String> out = new LinkedHashSet<>();
-        for (Field f : LifecycleSchemaHashes.class.getDeclaredFields()) {
-            int mods = f.getModifiers();
-            if (!Modifier.isPublic(mods) || !Modifier.isStatic(mods)) continue;
-            if (f.getType() != byte[].class) continue;
-            try {
-                byte[] value = (byte[]) f.get(null);
-                if (value != null && value.length == 32) {
-                    out.add(HexFormat.of().formatHex(value));
-                }
-            } catch (IllegalAccessException ignored) {
-                // public static fields are accessible ; this branch is defensive.
-            }
-        }
-        return Set.copyOf(out);
     }
 
     @PostMapping(consumes = {MediaType.APPLICATION_OCTET_STREAM_VALUE, "application/x-protobuf"})
@@ -137,29 +97,32 @@ public class IngestionController {
                             "schemaHash MUST be 32 bytes (64 hex chars) ; got " + schemaHash.length,
                             null));
         }
-        // CARVETRACE.SCHEMA_INTEGRITY Phase 1 — reject any schema_hash that does not match a
-        // known typed-proto descriptor hash. The system computes type discriminators from
-        // canonical proto descriptors ; an arbitrary 32-byte string is never accepted as one.
-        String schemaHashHexLower = HexFormat.of().formatHex(schemaHash);
-        if (!KNOWN_SCHEMA_HASHES_HEX.contains(schemaHashHexLower)) {
-            return ResponseEntity.badRequest()
-                    .body(new IngestionResponse(
-                            "UNKNOWN_SCHEMA_HASH",
-                            "schemaHash "
-                                    + schemaHashHexLower
-                                    + " is not a recognized typed-proto descriptor hash."
-                                    + " The ingestion service refuses to enqueue payloads"
-                                    + " stamped with an unregistered discriminator — CARVETRACE"
-                                    + ".SCHEMA_INTEGRITY Phase 1. Use a constant from"
-                                    + " com.carvetrace.protocol.lifecycle.LifecycleSchemaHashes.",
-                            null));
-        }
         if (idempotencyToken.length == 0) {
             return ResponseEntity.badRequest()
                     .body(new IngestionResponse(
                             "EMPTY_IDEMPOTENCY_TOKEN",
                             "idempotency token MUST be non-empty per ingestion-semantics.md",
                             null));
+        }
+        // CARVETRACE.SCHEMA_INTEGRITY Phase 1 + FORGEABILITY Phase C — content-level check,
+        // run last among the rejection gates (cheap shape checks first) :
+        // (Phase 1) the schema_hash MUST be a known typed-proto descriptor hash, AND
+        // (Phase C) the payload bytes MUST round-trip byte-identically through the typed
+        // proto the schema_hash pins. Arbitrary proto-shaped bytes stamped with a known-good
+        // schema_hash for a different type are refused at the network boundary instead of
+        // being silently enqueued.
+        SchemaPayloadValidator.Result validation =
+                SchemaPayloadValidator.validate(schemaHash, payload);
+        if (validation.outcome() != SchemaPayloadValidator.Outcome.VALID) {
+            String status =
+                    switch (validation.outcome()) {
+                        case UNREGISTERED_TYPE -> "UNKNOWN_SCHEMA_HASH";
+                        case PARSE_FAILED -> "SCHEMA_PAYLOAD_MISMATCH";
+                        case ROUND_TRIP_MISMATCH -> "SCHEMA_PAYLOAD_MISMATCH";
+                        case VALID -> throw new IllegalStateException("unreachable");
+                    };
+            return ResponseEntity.badRequest()
+                    .body(new IngestionResponse(status, validation.detail(), null));
         }
         String requestPosition =
                 requestId != null && !requestId.isBlank()
