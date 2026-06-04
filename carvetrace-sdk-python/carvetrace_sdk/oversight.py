@@ -173,6 +173,22 @@ def record_oversight(
     """
     if not isinstance(action, OversightAction):
         raise TypeError("action must be a carvetrace_sdk.OversightAction")
+    # CARVETRACE.FORGEABILITY Phase D4 (2026-06-04) — Java parity with
+    # com.carvetrace.sdk.oversight.OversightEmitter.parseActionStrict (which has no
+    # UNSPECIFIED case in its switch). UNSPECIFIED (proto enum default = 0) is the
+    # silent fallback when a caller forgets to set the field ; allowing it through
+    # would let an honest-looking HumanOversightEvent land on the chain with
+    # action=0, which downstream tooling cannot meaningfully classify as APPROVE /
+    # OVERRIDE / ESCALATE / DEFER. The Java emitter rejects this at the API
+    # boundary ; the Python SDK now matches.
+    if action == OversightAction.UNSPECIFIED:
+        raise ValueError(
+            "action == OversightAction.UNSPECIFIED is not a valid oversight decision — "
+            "expected APPROVE, OVERRIDE, ESCALATE, or DEFER. UNSPECIFIED (proto enum "
+            "default = 0) is the silent fallback for an unset field ; downstream tooling "
+            "cannot classify it as a meaningful Article 14 review verdict. Java parity "
+            "with com.carvetrace.sdk.oversight.OversightEmitter.parseActionStrict."
+        )
     if action == OversightAction.OVERRIDE and not override_decision:
         raise ValueError("override_decision is required when action == OVERRIDE")
     if len(reviewer_key_fingerprint) != 32:
