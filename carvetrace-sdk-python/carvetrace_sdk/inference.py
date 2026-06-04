@@ -19,7 +19,7 @@ from typing import Iterable, Optional
 from carvetrace_sdk._generated import ai_event_pb2
 from carvetrace_sdk.decision_id import DecisionId, new_decision_id
 from carvetrace_sdk.pii import Producer
-from carvetrace_sdk.schema_hashes import AI_INFERENCE
+from carvetrace_sdk.schema_hashes import AI_INFERENCE, derive_and_assert
 
 
 def record_inference(
@@ -115,6 +115,12 @@ def record_inference(
     # constructor of Producer already rejects an unconfigured posture, so prepare() either
     # returns the proto unchanged (self-managed) or a pseudonymized copy (with_pseudonymizer).
     event = producer.prepare(event)
+    # CARVETRACE.FORGEABILITY Phase D3 — derive the schema_hash from the proto instance's
+    # descriptor at CALL time and assert byte-equality with AI_INFERENCE. Java parity with
+    # com.carvetrace.sdk.pro.producer.EventProducer.deriveSchemaHash. The returned bytes
+    # ARE what we stamp on the wire — not the module-level constant — so a monkey-patched
+    # constant cannot drift the on-chain discriminator from the actual proto type.
+    derived_schema_hash = derive_and_assert(event, AI_INFERENCE)
     payload = event.SerializeToString()
     client = producer.client
     # Idempotency token : deterministic-per-decision so a redelivery of the same logical
@@ -130,13 +136,13 @@ def record_inference(
         return did, client.submit_sync(
             payload=payload,
             event_type="ai.inference",
-            schema_hash=AI_INFERENCE,
+            schema_hash=derived_schema_hash,
             idempotency_token=idempotency_token,
         )
     submit_args = dict(
         payload=payload,
         event_type="ai.inference",
-        schema_hash=AI_INFERENCE,
+        schema_hash=derived_schema_hash,
         idempotency_token=idempotency_token,
         request_id=str(did),
     )

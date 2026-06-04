@@ -38,7 +38,7 @@ from carvetrace_sdk._generated import ai_event_pb2
 from carvetrace_sdk.client import IngestionSyncResponse
 from carvetrace_sdk.decision_id import DecisionId
 from carvetrace_sdk.pii import Producer
-from carvetrace_sdk.schema_hashes import HUMAN_OVERSIGHT
+from carvetrace_sdk.schema_hashes import HUMAN_OVERSIGHT, derive_and_assert
 
 
 class OversightAction(enum.IntEnum):
@@ -195,6 +195,11 @@ def record_oversight(
     )
     # B-fail-loud : apply the producer's declared PII posture before serialization.
     event = producer.prepare(event)
+    # CARVETRACE.FORGEABILITY Phase D3 — derive the schema_hash from the proto instance's
+    # descriptor at CALL time and assert byte-equality with HUMAN_OVERSIGHT. Java parity
+    # with com.carvetrace.sdk.pro.producer.EventProducer.deriveSchemaHash. The returned
+    # bytes ARE what we stamp on the wire — not the module-level constant.
+    derived_schema_hash = derive_and_assert(event, HUMAN_OVERSIGHT)
     payload = event.SerializeToString()
     client = producer.client
     idempotency_token = hashlib.sha256(
@@ -203,7 +208,7 @@ def record_oversight(
     submit_args = dict(
         payload=payload,
         event_type="ai.oversight",
-        schema_hash=HUMAN_OVERSIGHT,
+        schema_hash=derived_schema_hash,
         idempotency_token=idempotency_token,
         request_id=str(decision_id),
     )
