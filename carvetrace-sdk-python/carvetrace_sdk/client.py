@@ -31,11 +31,60 @@ from __future__ import annotations
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Optional, Tuple, Union
+from typing import Optional, Tuple, Type, Union
 
 import requests
+from google.protobuf.message import Message
 
 LOG = logging.getLogger("carvetrace_sdk.client")
+
+
+def _build_parser_registry() -> dict[bytes, Type[Message]]:
+    """CARVETRACE.FORGEABILITY Phase N2 — schema_hash → Parser registry. Mirrors Java's
+    server-side `SchemaPayloadValidator` (carvetrace-service-ingestion Phase C). The
+    `IngestionClient.submit` layer uses this to refuse X-stamped-as-Y at the SDK boundary
+    BEFORE the HTTP round-trip, so an SDK caller that bypasses the high-level
+    `record_inference` / `record_oversight` helpers (which run D3 derive-and-assert) is
+    still caught locally.
+
+    Entries are restricted to the proto types this SDK's generated bindings produce. New
+    chain-event types should be added here as the SDK gains support."""
+    from carvetrace_sdk._generated import ai_event_pb2, lifecycle_event_pb2
+    from carvetrace_sdk.schema_hashes import (
+        AI_INFERENCE,
+        EXTERNAL_TIME_ANCHOR,
+        HUMAN_OVERSIGHT,
+    )
+
+    return {
+        AI_INFERENCE: ai_event_pb2.AiInferenceEvent,
+        HUMAN_OVERSIGHT: ai_event_pb2.HumanOversightEvent,
+        EXTERNAL_TIME_ANCHOR: lifecycle_event_pb2.ExternalTimeAnchor,
+    }
+
+
+_SCHEMA_HASH_PARSERS: dict[bytes, Type[Message]] = _build_parser_registry()
+
+
+class SchemaPayloadMismatchError(ValueError):
+    """Raised when the IngestionClient detects that `payload` does not parse cleanly as
+    the proto type implied by `schema_hash`, OR when the round-trip re-serialise differs
+    byte-for-byte from the supplied payload. Mirrors Java's `SchemaPayloadValidator`
+    `PARSE_FAILED` / `ROUND_TRIP_MISMATCH` outcomes from Phase C.
+
+    CARVETRACE.FORGEABILITY Phase N2 (2026-06-04) — the SDK-side defense-in-depth twin
+    of the server's network-boundary refusal. Pre-N2, a caller invoking
+    `IngestionClient.submit` directly with an `AiInferenceEvent` payload but
+    `schema_hash=HUMAN_OVERSIGHT` would be accepted by the SDK and sent on the wire
+    (the server would catch it via Phase C, but not every caller hits the server, and
+    the SDK should be honest at its own boundary)."""
+
+
+class UnknownSchemaHashError(ValueError):
+    """Raised when `schema_hash` is not in the SDK's parser registry and the caller did
+    NOT opt-in via `unverified_schema_hash=True`. The opt-in name is deliberately loud :
+    if a legitimate caller has a chain-event type the SDK doesn't yet know about, they
+    must declare it explicitly. Mirrors the `UNBOUND_OVERSIGHT` sentinel pattern."""
 
 
 @dataclass(frozen=True)
@@ -132,6 +181,60 @@ class IngestionClient:
         self._async_workers = async_workers
         self._executor: Optional[ThreadPoolExecutor] = None
 
+    @staticmethod
+    def _validate_schema_payload(
+        schema_hash: bytes, payload: bytes, unverified_schema_hash: bool
+    ) -> None:
+        """CARVETRACE.FORGEABILITY Phase N2 (2026-06-04) — SDK-side derive-and-assert at the
+        submit boundary. Mirror of Java's `SchemaPayloadValidator` (server, Phase C). Refuses
+        X-stamped-as-Y locally so a caller invoking `IngestionClient.submit` directly
+        (bypassing the high-level `record_inference` / `record_oversight` helpers that run
+        D3 derive-and-assert) is still caught — defense-in-depth, and not every caller hits a
+        server that runs Phase C.
+
+        Strategy :
+          1. Look up `schema_hash` in the parser registry.
+          2. If known → try `parser.FromString(payload)` ; if parse fails, raise
+             SchemaPayloadMismatchError. Then re-serialize with `.SerializeToString()` and
+             byte-compare against the supplied `payload`. proto3 canonical wire format makes
+             this a strict equivalence test for "the payload is a valid instance of the type
+             implied by schema_hash". Mismatch raises SchemaPayloadMismatchError.
+          3. If unknown → raise UnknownSchemaHashError, UNLESS the caller has opted in via
+             `unverified_schema_hash=True`. The opt-in is loudly named ; legitimate use of
+             future schema types or operator-defined types must declare it explicitly."""
+        parser = _SCHEMA_HASH_PARSERS.get(schema_hash)
+        if parser is None:
+            if unverified_schema_hash:
+                return  # loud opt-in honoured
+            raise UnknownSchemaHashError(
+                f"schema_hash {schema_hash.hex()} is not in the SDK's parser registry. "
+                "If this is a legitimate schema the SDK does not yet know about, set "
+                "unverified_schema_hash=True on the submit call to opt out of local "
+                "validation (the server's Phase C SchemaPayloadValidator will still check "
+                "at the network boundary). If this is a typo, use a constant from "
+                "carvetrace_sdk.schema_hashes."
+            )
+        try:
+            parsed = parser.FromString(payload)
+        except Exception as e:
+            raise SchemaPayloadMismatchError(
+                f"payload does not parse as {parser.DESCRIPTOR.full_name} "
+                f"(schema_hash={schema_hash.hex()}) : {e}. The header claims one type "
+                "but the body is something else — refused locally before HTTP round-trip "
+                "(Java parity : SchemaPayloadValidator.PARSE_FAILED)."
+            ) from e
+        re_serialized = parsed.SerializeToString()
+        if re_serialized != payload:
+            raise SchemaPayloadMismatchError(
+                f"payload round-trip mismatch for {parser.DESCRIPTOR.full_name} "
+                f"(schema_hash={schema_hash.hex()}) : the bytes parsed as the expected "
+                "type but the canonical re-serialise differs from the supplied payload. "
+                "This is the classic X-stamped-as-Y attack — the wire bytes are a "
+                "different proto type that happens to share field-number/wire-type "
+                "compatibility. Refused locally (Java parity : "
+                "SchemaPayloadValidator.ROUND_TRIP_MISMATCH)."
+            )
+
     def submit(
         self,
         *,
@@ -140,6 +243,7 @@ class IngestionClient:
         schema_hash: bytes,
         idempotency_token: bytes,
         request_id: Optional[str] = None,
+        unverified_schema_hash: bool = False,
     ) -> IngestionResponse:
         """POST a single event synchronously. Returns parsed `IngestionResponse`.
 
@@ -152,10 +256,17 @@ class IngestionClient:
                              redelivery is dedup'd by the chain's idempotency index.
           request_id       : optional client-side correlation id ; echoed back in the
                              response.
+          unverified_schema_hash :
+                             Phase N2 loud opt-out. Default False — submit derives-and-asserts
+                             the payload against the proto type implied by schema_hash and
+                             refuses X-stamped-as-Y locally. Set True ONLY for legitimate
+                             unregistered schemas (future types the SDK doesn't yet know).
 
         Raises :
           ValueError on schema_hash width or empty token (caught early before the HTTP
           round-trip).
+          SchemaPayloadMismatchError when payload does not match schema_hash (Phase N2).
+          UnknownSchemaHashError when schema_hash is unregistered and opt-out not set.
           requests.RequestException on network / HTTP errors.
         """
         if len(schema_hash) != 32:
@@ -169,6 +280,7 @@ class IngestionClient:
                 "every ingestion adapter is required to supply a deterministic-per-message "
                 "token so the chain dedup gate absorbs redeliveries"
             )
+        self._validate_schema_payload(schema_hash, payload, unverified_schema_hash)
         headers = {
             "Content-Type": "application/x-protobuf",
             "X-CarveTrace-Event-Type": event_type,
@@ -204,6 +316,7 @@ class IngestionClient:
         schema_hash: bytes,
         idempotency_token: bytes,
         request_id: Optional[str] = None,
+        unverified_schema_hash: bool = False,
     ) -> Future[IngestionResponse]:
         """Fire-and-forget POST off the caller's thread. Returns a `Future` so callers
         can optionally inspect the result later. The caller's decision-path latency is
@@ -222,6 +335,7 @@ class IngestionClient:
             schema_hash=schema_hash,
             idempotency_token=idempotency_token,
             request_id=request_id,
+            unverified_schema_hash=unverified_schema_hash,
         )
 
     def submit_sync(
@@ -231,6 +345,7 @@ class IngestionClient:
         event_type: str,
         schema_hash: bytes,
         idempotency_token: bytes,
+        unverified_schema_hash: bool = False,
     ) -> IngestionSyncResponse:
         """H2 synchronous ingestion. POSTs to `/ingest-sync` and returns the chain
         event hash inline. Use when the caller needs the hash immediately to populate
@@ -256,6 +371,7 @@ class IngestionClient:
             raise ValueError(
                 "idempotency_token MUST be non-empty per ingestion-semantics.md"
             )
+        self._validate_schema_payload(schema_hash, payload, unverified_schema_hash)
         headers = {
             "Content-Type": "application/x-protobuf",
             "X-CarveTrace-Event-Type": event_type,
