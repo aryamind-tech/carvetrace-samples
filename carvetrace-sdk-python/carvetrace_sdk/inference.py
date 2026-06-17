@@ -35,6 +35,8 @@ def record_inference(
     reason_codes: Optional[Iterable[str]] = None,
     context_hash: Optional[bytes] = None,
     inference_hlc: Optional[int] = None,
+    input_blob_hash: Optional[bytes] = None,
+    governing_policy_hash: Optional[bytes] = None,
     async_submit: bool = False,
     sync: bool = False,
 ):
@@ -94,6 +96,19 @@ def record_inference(
         raise ValueError(
             f"context_hash must be 32 bytes if present (got {len(context_hash)})"
         )
+    # CARVETRACE.LLM.PARITY 2026-06-02 — input_blob_hash + governing_policy_hash carry the F1/F4
+    # InferTrust-parity fingerprints. Optional, but when supplied each MUST be 32 bytes (SHA-256).
+    # The downstream coverage-report renderer surfaces these in the per-decision dossier ; if the
+    # producer doesn't emit them the dossier honestly says nothing (no fabricated values).
+    if input_blob_hash is not None and len(input_blob_hash) not in (0, 32):
+        raise ValueError(
+            f"input_blob_hash must be 32 bytes if present (got {len(input_blob_hash)})"
+        )
+    if governing_policy_hash is not None and len(governing_policy_hash) not in (0, 32):
+        raise ValueError(
+            f"governing_policy_hash must be 32 bytes if present "
+            f"(got {len(governing_policy_hash)})"
+        )
     did = decision_id if decision_id is not None else new_decision_id()
     event = ai_event_pb2.AiInferenceEvent(
         model_id=model_id,
@@ -110,6 +125,10 @@ def record_inference(
         subject_pseudonym=subject_pseudonym,
         reason_codes=list(reason_codes) if reason_codes is not None else [],
         context_hash=context_hash if context_hash is not None else b"",
+        input_blob_hash=input_blob_hash if input_blob_hash is not None else b"",
+        governing_policy_hash=(
+            governing_policy_hash if governing_policy_hash is not None else b""
+        ),
     )
     # B-fail-loud : apply the producer's declared PII posture before serialization. The
     # constructor of Producer already rejects an unconfigured posture, so prepare() either
